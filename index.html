@@ -391,6 +391,14 @@ body.railmini .panel.wide{width:min(1320px, calc(100vw - var(--rail-mini) - 24px
 .spin{width:26px;height:26px;border-radius:50%;border:3px solid var(--surface-3);border-top-color:var(--sky);animation:sp 0.9s linear infinite;margin-bottom:14px}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){ .spin{animation:none} }
+/* A scan (CN-101): navy (#06202f, the color phones and MyMISMO use when an app opens) from the first paint,
+   nothing else drawn. The head script sets <html data-scan>; runScan removes it only to show a card. */
+html[data-scan],html[data-scan] body{background:#06202f;color-scheme:dark}
+html[data-scan] body > :not(#scan-screen){display:none!important}
+.scanwait{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+.scanwait .spin{margin:0;border-color:rgba(255,255,255,.18);border-top-color:#e9f4fb;opacity:0;animation:sp .9s linear infinite,swin .3s ease-out forwards}
+@keyframes swin{to{opacity:1}}
+@media (prefers-reduced-motion:reduce){ .scanwait .spin{animation:swin .3s ease-out forwards} }
 
 /* scanner previews */
 .frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
@@ -405,6 +413,8 @@ body.railmini .panel.wide{width:min(1320px, calc(100vw - var(--rail-mini) - 24px
 .frame .scancard{padding:20px 18px;box-shadow:none}
 .frame .scancard h1{font-size:18px}
 .frame .scancard p{font-size:13.2px}
+.frame:has(.scannavy){display:flex;flex-direction:column}
+.frame .scannavy{flex:1;background:#06202f;min-height:260px;display:flex;align-items:center;justify-content:center;padding:20px;color:#a6c5d9;font-size:12.5px;text-align:center}
 
 /* sign-in */
 .signwrap{display:flex;justify-content:center;padding-block:56px 40px;padding-inline:16px}
@@ -426,6 +436,9 @@ body.railmini .panel.wide{width:min(1320px, calc(100vw - var(--rail-mini) - 24px
      which keeps a <html data-rs-gate> page hidden until requireAccess has decided. */
   var scan=false; try{ scan=!!new URLSearchParams(location.search).get("c"); }catch(e){}
   window.__QR_SCAN=scan;
+  /* CN-101: a scan is navy from the very first moment (no masthead, no white card) */
+  if(scan){ var h=document.documentElement; h.setAttribute("data-scan",""); h.style.background="#06202f";
+    document.write('<meta name="theme-color" content="#06202f">'); }
   window.__QR_LIVE=(location.hostname==="resources.mismo.org");
   if(!scan && window.__QR_LIVE){ document.documentElement.setAttribute("data-rs-gate",""); document.write('<script src="/assets/session.js"><\/script>'); }
 })();
@@ -929,9 +942,6 @@ function scanCardHtml(kind,opts){
   opts=opts||{};
   const site=CONFIG.fallbackSite, host=site.replace(/^https?:\/\/(www\.)?/,'');
   const contact='<div class="contact">Questions? Email <b>'+esc(CONFIG.helpEmail)+'</b></div>';
-  if(kind==='opening') return '<div class="scancard"><div class="spin" aria-hidden="true"></div><h1>Opening Your Link</h1>'+
-    '<p>You’re being taken to the page this MISMO code points to.</p>'+
-    (opts.dest?'<p><a class="btn" href="'+esc(opts.dest)+'">Continue</a></p>':'')+'</div>';
   if(kind==='error') return '<div class="scancard inactive"><h1>This Link Didn’t Open</h1>'+
     '<p>Something went wrong on our side. Try scanning the code again in a moment.</p>'+
     '<p><a class="btn" href="'+esc(site)+'">Visit '+esc(host)+'</a></p>'+contact+'</div>';
@@ -946,16 +956,22 @@ async function runScan(raw){
   document.title='MISMO';
   $('#eyebrow').hidden=true; $('#hqname').textContent=''; $('.mastrule').hidden=true;
   const acct=$('#rs-account'); if(acct) acct.hidden=true;
-  const box=$('#scan-screen'); box.hidden=false;
-  box.innerHTML='<div class="scanwrap">'+scanCardHtml('opening')+'</div>';
+  /* CN-101: only navy while the code resolves (the head script painted it); a small light spinner
+     only if it takes more than about a second; a live link opens straight away with nothing shown. */
+  const box=$('#scan-screen'); box.hidden=false; box.innerHTML='';
+  const html=document.documentElement; html.setAttribute('data-scan','');
+  const wait=setTimeout(()=>{ box.innerHTML='<div class="scanwait" role="status" aria-label="Opening your link"><div class="spin"></div></div>'; },1000);
+  const card=kind=>{ clearTimeout(wait); html.removeAttribute('data-scan'); html.style.background='';
+    const tc=document.querySelector('meta[name="theme-color"]'); if(tc) tc.remove();
+    box.innerHTML='<div class="scanwrap">'+kind+'</div>'; };
   const id=String(raw).toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,12);
   let r;
   try{ r = LIVE ? await liveResolve(id) : await Preview.resolve(id); }
-  catch(e){ box.innerHTML='<div class="scanwrap">'+scanCardHtml('error')+'</div>'; return; }
+  catch(e){ card(scanCardHtml('error')); return; }
   if(LIVE && r.state!=='missing') logScan(id,r.state);
   const dest=r.dest&&safeUrl(r.dest);
-  if(dest){ box.innerHTML='<div class="scanwrap">'+scanCardHtml('opening',{dest})+'</div>'; location.replace(dest); return; }
-  box.innerHTML='<div class="scanwrap">'+scanCardHtml(r.state==='scheduled'?'early':'inactive',{start:r.start})+'</div>';
+  if(dest){ location.replace(dest); return; }   /* the spinner timer keeps running in case the next page is slow to load */
+  card(scanCardHtml(r.state==='scheduled'?'early':'inactive',{start:r.start}));
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -1195,10 +1211,10 @@ function vScans(){
 
 /* ── What Scanners See ── */
 function vScanner(){
-  const frame=(title,inner)=>'<div class="frame"><div class="fh">'+title+'</div><div class="fu">'+esc(scanUrl('AB12CD'))+'</div><div class="fbar"><span class="logoplate"><svg class="wordmark" role="img" aria-label="MISMO" viewBox="0 0 708 108"><use href="#mismo-logo"/></svg></span></div><div class="scanwrap">'+inner+'</div></div>';
+  const frame=(title,inner,navy)=>navy?'<div class="frame"><div class="fh">'+title+'</div><div class="fu">'+esc(scanUrl('AB12CD'))+'</div><div class="scannavy">'+inner+'</div></div>':'<div class="frame"><div class="fh">'+title+'</div><div class="fu">'+esc(scanUrl('AB12CD'))+'</div><div class="fbar"><span class="logoplate"><svg class="wordmark" role="img" aria-label="MISMO" viewBox="0 0 708 108"><use href="#mismo-logo"/></svg></span></div><div class="scanwrap">'+inner+'</div></div>';
   return '<div class="vhead"><div class="grow"><h1>What Scanners See</h1><p>The three screens someone can land on after scanning a MISMO code on their phone.</p></div></div>'+
-  '<div class="frames">'+frame('A Live Code', scanCardHtml('opening'))+frame('Before the Start Date', scanCardHtml('early',{start:addDays(today(),32)}))+frame('Expired or Turned Off', scanCardHtml('inactive'))+'</div>'+
-  '<div class="note info" style="margin-top:18px"><b>A live code</b> passes through this screen in well under a second, then opens the destination link. Every scan is counted, including scans of ended codes.</div>'+foot();
+  '<div class="frames">'+frame('A Live Code', '<span>Only navy, then the linked page</span>', true)+frame('Before the Start Date', scanCardHtml('early',{start:addDays(today(),32)}))+frame('Expired or Turned Off', scanCardHtml('inactive'))+'</div>'+
+  '<div class="note info" style="margin-top:18px"><b>A live code</b> shows only MISMO navy (no card, no header) while it looks up the link, then opens the destination straight away. If the lookup takes more than a second, a small light spinner appears on the navy. Every scan is counted, including scans of ended codes.</div>'+foot();
 }
 
 /* ── one code, in the panel ── */

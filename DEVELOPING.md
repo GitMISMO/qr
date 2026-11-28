@@ -12,7 +12,8 @@
     npm test
 
 `tests/run.js` opens the page in a headless browser (`tests/harness.js`) and checks that the
-scripts parse, the page opens with no errors, a scan link (`?c=`) still works, and the browser's
+scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
+phone-sized screen, below), and the browser's
 Back button (below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
 
 ## The browser's Back button (CN-033)
@@ -33,3 +34,15 @@ Back button (below). The same checks run in GitHub Actions on every push (`.gith
   At 560px and under it shrinks exactly as Certification Management's does (a 55px bar). The left menu and the
   scan page take their top from `--hq-h`, so change the height there only.
 - No December hat in this page: the shared `/assets/holiday.js` (loaded by session.js) draws it.
+
+## A scan is navy until the next page (CN-101)
+
+- A scan (`?c=`) paints the page navy `#06202f` (the color MyMISMO and phones use when an app opens) from the first
+  moment: the `<head>` script that sets `window.__QR_SCAN` also sets `<html data-scan>`, an inline navy background and
+  a navy `theme-color`, and the CSS hides everything but `#scan-screen`. No masthead, no white card.
+- A live code goes straight on with `location.replace` and nothing drawn (the scan is still logged first). Only if the
+  lookup takes more than about a second does a small light spinner appear on the navy (`.scanwait`, no card).
+- The error, not-active-yet and no-longer-active cards are unchanged: `runScan` removes `data-scan` to show them, so
+  they appear with the masthead exactly as before. Never bring back a card or a header for a live code.
+- `npm test` checks this on a phone-sized screen through the live path (resources.mismo.org, served by the test),
+  sampling every frame: plain navy only, the spinner on a slow lookup, and the cards still shown.

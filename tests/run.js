@@ -97,6 +97,79 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     noErrors(t.errs); await t.close();
   });
 
+  /* 5. CN-101: a scan of a live code on a phone shows only navy (#06202f) until the next page:
+        no masthead, no white card. The live path is used (resources.mismo.org, served here). */
+  const NAVY = 'rgb(6, 32, 47)';
+  async function liveScan(code, routes, delay) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage(), errs = [];
+    p.on('pageerror', e => errs.push(e.message));
+    /* every frame the page draws is sampled until it leaves: background, and anything else visible */
+    const seen = [];
+    await p.exposeFunction('__note', s => { seen.push(s); });
+    await p.addInitScript(() => {
+      if (location.hostname !== 'resources.mismo.org') return;
+      const look = () => {
+        const h = document.documentElement, b = document.body;
+        const vis = sel => { const e = document.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).display !== 'none'; };
+        window.__note({ html: getComputedStyle(h).backgroundColor, body: b ? getComputedStyle(b).backgroundColor : '',
+          mast: vis('.hqtop'), card: vis('.scancard'), spin: vis('.scanwait .spin'), text: b ? b.innerText.trim() : '' });
+        requestAnimationFrame(look);
+      };
+      document.addEventListener('DOMContentLoaded', look);
+    });
+    let arrived = false;
+    await p.route('**/*', async r => {
+      const u = r.request().url();
+      if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
+      if (u.startsWith('https://resources.mismo.org/qr/data/routes.json')) { await new Promise(z => setTimeout(z, delay));
+        return routes ? r.fulfill({ contentType: 'application/json', body: JSON.stringify(routes) }) : r.fulfill({ status: 500, body: '' }); }
+      if (u.startsWith('https://resources.mismo.org/qr/data/')) return r.fulfill({ status: 404, body: '' });
+      if (u.startsWith('https://resources.mismo.org/qr/')) return r.fulfill({ body: fs.readFileSync(path.join(ROOT, 'index.html')), contentType: 'text/html' });
+      if (u.startsWith('https://dest.test/')) { arrived = true; return r.fulfill({ contentType: 'text/html', body: '<body style="background:#06202f">next</body>' }); }
+      return r.abort();
+    });
+    await p.goto('https://resources.mismo.org/qr/?c=' + code, { waitUntil: 'commit' });
+    const t0 = Date.now();
+    while (Date.now() - t0 < delay + 2500 && !p.url().startsWith('https://dest.test/')) await p.waitForTimeout(50);
+    await p.waitForTimeout(300);
+    return { p, ctx, errs, seen, arrived: () => arrived || p.url().startsWith('https://dest.test/') };
+  }
+  const live = { codes: { LIVE01: { d: 'https://dest.test/app', s: '2020-01-01' }, LATE01: { d: 'https://dest.test/app', s: '2099-01-01' } } };
+
+  await check('A live scan on a phone: only navy, then the next page (CN-101)', async () => {
+    const t = await liveScan('LIVE01', live, 0);
+    expect(t.arrived(), 'should have gone on to the linked page');
+    expect(t.seen.length > 0, 'no frames were sampled');
+    const bad = t.seen.filter(s => s.html !== NAVY || s.body !== NAVY || s.mast || s.card || s.spin || s.text);
+    expect(!bad.length, 'something other than plain navy was drawn: ' + JSON.stringify(bad[0]));
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('A slow live scan: a light spinner on navy after about a second, never a card (CN-101)', async () => {
+    const t = await liveScan('LIVE01', live, 2200);
+    expect(t.arrived(), 'should have gone on to the linked page');
+    expect(t.seen.every(s => s.html === NAVY && !s.mast && !s.card && !s.text), 'something other than navy and the spinner was drawn: ' + JSON.stringify(t.seen.find(s => s.html !== NAVY || s.mast || s.card || s.text)));
+    expect(t.seen.some(s => s.spin), 'the spinner never showed on a slow lookup');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('A code not active yet still shows its card under the masthead (CN-101)', async () => {
+    const t = await liveScan('LATE01', live, 0);
+    const end = await t.p.evaluate(() => ({ card: document.querySelector('.scancard h1')?.textContent || '', scan: document.documentElement.hasAttribute('data-scan'),
+      mast: getComputedStyle(document.querySelector('.hqtop')).display !== 'none' }));
+    expect(/Isn.t Active Yet/.test(end.card), 'expected the "not active yet" card, got ' + JSON.stringify(end));
+    expect(!end.scan && end.mast, 'the card should be shown as before, with the masthead');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('A scan whose list will not load still shows the error card (CN-101)', async () => {
+    const t = await liveScan('LIVE01', null, 0);
+    const h = await t.p.evaluate(() => document.querySelector('.scancard h1')?.textContent || '');
+    expect(/Didn.t Open/.test(h), 'expected the error card, got "' + h + '"');
+    await t.ctx.close();
+  });
+
   await browser.close();
   const bad = results.filter(r => !r.ok);
   console.log('\n' + (results.length - bad.length) + ' of ' + results.length + ' checks passed.');
