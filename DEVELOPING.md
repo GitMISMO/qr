@@ -14,7 +14,8 @@
 `tests/run.js` opens the page in a headless browser (`tests/harness.js`) and checks that the
 scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
 phone-sized screen, below), and the browser's
-Back button (below), and the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
+Back button (below), the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay), and
+System Health (CN-120, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
 
 ## The browser's Back button (CN-033)
 
@@ -62,3 +63,20 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
   list. It is never taken back. Closing the tab while one waits asks first.
 - This system has no GitHub jobs that use a MISMOGH key (`checks.yml` uses none; the scan log is a Power Automate flow).
 - `npm test` checks all of this with the page's clock run forward.
+
+## Background problems go on System Health, never a pop-up (CN-120)
+
+- Anything the page notices that the person didn't just do (GitHub's hourly limit, an error on the save relay's side,
+  the scan list phones read not updating, scan counts that couldn't be read, the old-codes move failing, the scan log
+  going quiet) is `Health.set(key, 'problem'|'warning', what, fix)` and `Health.clear(key)` when it's fine again. It is
+  never a toast, banner, bar or the bottom line. The **System Health** menu page (`vHealth`) lists each with what's
+  wrong, since when and what fixes it, plus what the page watches.
+- System Health and its count in the left menu show only for Jonna (`isJonna()`, `jcritchley@mismo.org`). In Preview
+  Mode the stand-in user is Jonna, so it shows there.
+- A problem only this tool can see: no scan recorded for 30 days while a code that is over 30 days old is live
+  (`scanLogHealth`), meaning the QR Scan Log flow may have stopped without failing. A Problem line, never a pop-up.
+- What stays on the working pages: messages about the person's own action (their change is kept and will save, they're
+  offline, a file they picked), worded calmly and never naming GitHub, the relay, the scan list, flows or jobs
+  (`relayMessage` is calm; `relayDetail` is the technical version for System Health).
+- A scan list that didn't update is retried by itself every 2 minutes while an editor has the page open (`Poll`),
+  and Jonna has Try Again on its System Health line. Lines live in the open page only: they are what this browser saw.

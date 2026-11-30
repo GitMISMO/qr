@@ -174,16 +174,16 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
         sign-in and a stand-in for MISMO's save relay (nothing real is read or changed). The page's
         clock is run forward to check the read timings, the hidden tab, and a forced 429. */
   const RELAY = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/';
-  async function liveEditor() {
+  async function liveEditor(who, created) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const p = await ctx.newPage(), errs = [];
     p.on('pageerror', e => errs.push(e.message));
     await p.clock.install();
     const R = { docs: { LIVE01: { id: 'LIVE01', purpose: 'Booth Sign', forWhom: 'Events', by: 'T', placeType: 'Other', place: 'Booth', dest: 'https://dest.test/a',
-      start: '2020-01-01', end: '', notes: '', off: false, offReason: '', created: Date.parse('2026-11-01'), history: [] } },
+      start: '2020-01-01', end: '', notes: '', off: false, offReason: '', created: created || Date.now() - 2 * 864e5, history: [] } },
       routes: null, sha: 1, limited: false, calls: [] };
     R.routes = { codes: { LIVE01: { d: 'https://dest.test/a', s: '2020-01-01' } } };
-    const session = `window.ResourcesSession={token:()=>'t',signIn:async()=>{},onChange(){},current:()=>({name:'Tester',email:'t@mismo.org'}),canEdit:()=>true,
+    const session = `window.ResourcesSession={token:()=>'t',signIn:async()=>{},onChange(){},current:()=>({name:'Tester',email:'${who || 't@mismo.org'}'}),canEdit:()=>true,
       requireAccess:async()=>{document.documentElement.removeAttribute('data-rs-gate');}};`;
     await p.route('**/*', async r => {
       const u = r.request().url(), m = r.request().method();
@@ -199,6 +199,7 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
         if (what === 'qr/data/codes' && m === 'PUT') { const b = JSON.parse(r.request().postData());
           if (b.sha !== 's' + R.sha) return json(409, { error: 'CONFLICT' }); R.docs = b.content.docs; R.sha++; return json(200, { sha: 's' + R.sha }); }
         if (what === 'qr-routes/data/routes') return json(200, { data: R.routes });
+        if (what === 'qr-routes/commit' && R.failCommit) return json(502, { error: 'GITHUB', message: 'Bad credentials' });
         if (what === 'qr-routes/commit') { R.routes = JSON.parse(JSON.parse(r.request().postData()).files[0].content); return json(200, {}); }
         return json(404, { error: 'NOT_FOUND' });
       }
@@ -276,6 +277,78 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     await t.ahead(150000);
     expect(t.count(CODES) === 2, 'reads start again after the pause, got ' + t.count(CODES));
     noErrors(t.errs); await t.ctx.close();
+  });
+
+  /* 7. CN-120: background problems go on System Health (only Jonna sees it), never a pop-up or banner */
+  await check('System Health (CN-120): in the menu for Jonna, and it opens with no page errors', async () => {
+    const t = await open(opts()), p = t.page;
+    expect(await p.evaluate(() => !document.querySelector('nav button[data-hq="health"]').hidden), 'Jonna should see System Health in the menu');
+    await menu(p, 'health');
+    const txt = await p.evaluate(() => document.getElementById('view').innerText);
+    expect(/System Health/.test(txt) && /No problems or warnings/.test(txt), 'System Health should open and say there are no problems, got: ' + txt.slice(0, 200));
+    noErrors(t.errs); await t.close();
+  });
+
+  await check('System Health (CN-120): other staff never see it, and a scan list that did not update is no banner', async () => {
+    const t = await liveEditor(), p = t.p;
+    expect(await p.evaluate(() => document.querySelector('nav button[data-hq="health"]').hidden), 'System Health should be hidden for other staff');
+    t.R.failCommit = true;
+    await p.click('nav button[data-hq="codes"]'); await p.waitForTimeout(300);
+    await p.click('#view .hqrow[data-open="LIVE01"]'); await p.waitForTimeout(300);
+    await p.click('#c-off'); await p.fill('#c-reason', 'Done'); await p.click('#c-offgo'); await p.waitForTimeout(500);
+    const seen = await p.evaluate(() => ({ bar: !!document.querySelector('.publishbar'), toast: (document.getElementById('toast') || {}).textContent || '',
+      badge: !(document.getElementById('health-n') || { hidden: true }).hidden }));
+    expect(t.R.docs.LIVE01.off === true, 'the change itself should be saved');
+    expect(!seen.bar, 'no "scan list didn\'t update" bar on the page');
+    expect(!/scan list|GitHub|relay|flow/i.test(seen.toast), 'the toast should be calm and name nothing in the background, got "' + seen.toast + '"');
+    expect(!seen.badge, 'no System Health count for other staff');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('System Health (CN-120): Jonna sees the scan list problem there, with Try Again, and the count clears', async () => {
+    const t = await liveEditor('jcritchley@mismo.org'), p = t.p;
+    t.R.failCommit = true;
+    await p.click('nav button[data-hq="codes"]'); await p.waitForTimeout(300);
+    await p.click('#view .hqrow[data-open="LIVE01"]'); await p.waitForTimeout(300);
+    await p.click('#c-off'); await p.fill('#c-reason', 'Done'); await p.click('#c-offgo'); await p.waitForTimeout(500);
+    expect(!await p.evaluate(() => !!document.querySelector('.publishbar')), 'no banner on the working pages');
+    expect(await p.evaluate(() => !document.getElementById('health-n').hidden), 'the System Health count should show for Jonna');
+    await p.evaluate(() => document.getElementById('panel-x').click()); await p.waitForTimeout(300);
+    await menu(p, 'health');
+    const row = await p.evaluate(() => { const r = document.querySelector('[data-health="routes"]'); return r ? r.innerText : ''; });
+    expect(/Problem/.test(row) && /routes\.json/.test(row) && /Since/.test(row) && /Try Again/.test(row), 'a Problem line for the scan list with since-when and Try Again, got: ' + row);
+    t.R.failCommit = false;
+    await p.click('[data-health="routes"] [data-publish="routes"]'); await p.waitForTimeout(600);
+    expect(!await p.evaluate(() => !!document.querySelector('[data-health="routes"]')), 'the line should go once the scan list is up to date');
+    expect(t.R.routes.codes.LIVE01.x === 1, 'the scan list should follow the saved change');
+    expect(await p.evaluate(() => document.getElementById('health-n').hidden), 'the count should clear');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('System Health (CN-120): paused reads are not a line on the page; Jonna sees a Warning that clears', async () => {
+    const t = await liveEditor('jcritchley@mismo.org'), p = t.p;
+    t.R.limited = true;
+    await t.ahead(135000);
+    expect(await p.evaluate(() => (document.getElementById('rl-line') || { hidden: true }).hidden), 'no line at the bottom when only reads are paused');
+    await menu(p, 'health');
+    const row = await p.evaluate(() => { const r = document.querySelector('[data-health="limit"]'); return r ? r.innerText : ''; });
+    expect(/Warning/.test(row) && /hourly limit/.test(row), 'a Warning line for the hourly limit, got: ' + row);
+    t.R.limited = false;
+    await t.ahead(6 * 60000); await p.waitForTimeout(300);
+    expect(!await p.evaluate(() => !!document.querySelector('[data-health="limit"]')), 'the Warning should clear once reads start again');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('System Health (CN-120): a scan log gone quiet for 30 days is a Problem only Jonna sees', async () => {
+    const t = await liveEditor('jcritchley@mismo.org', Date.now() - 60 * 864e5), p = t.p;
+    expect(await p.evaluate(() => !document.getElementById('health-n').hidden), 'the System Health count should show');
+    await menu(p, 'health');
+    const row = await p.evaluate(() => { const r = document.querySelector('[data-health="scanlog"]'); return r ? r.innerText : ''; });
+    expect(/Problem/.test(row) && /No scans recorded/.test(row) && /QR Scan Log/.test(row), 'a Problem line for the quiet scan log, got: ' + row);
+    noErrors(t.errs); await t.ctx.close();
+    const u = await liveEditor(undefined, Date.now() - 60 * 864e5);
+    expect(await u.p.evaluate(() => (document.getElementById('health-n') || { hidden: true }).hidden && !/Scan Log/.test(document.body.innerText)), 'other staff see nothing of it');
+    noErrors(u.errs); await u.ctx.close();
   });
 
   await browser.close();

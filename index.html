@@ -430,6 +430,20 @@ html[data-scan] body > :not(#scan-screen){display:none!important}
   background:var(--surface);color:var(--ink-2,var(--ink));border:1px solid var(--border-strong);border-radius:6px;
   padding:7px 12px;font-size:12.5px;line-height:1.35;box-shadow:0 4px 14px rgba(6,32,47,.12)}
 
+/* CN-120: System Health (only Jonna sees it) */
+.hq nav button[hidden],.hq nav button .nbadge[hidden]{display:none!important}
+.hq nav button .nbadge{margin-left:auto;min-width:18px;padding:0 5px;border-radius:3px;background:var(--bad);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+.hq nav button .nbadge.warn{background:var(--warn)}
+body.railmini .hq nav button{position:relative}
+body.railmini .hq nav button .nbadge{position:absolute;top:3px;right:3px;min-width:8px;width:8px;height:8px;padding:0;font-size:0;line-height:0;border-radius:50%}
+.hrow .lvl{font-size:11.5px;font-weight:700;text-transform:none;border-radius:3px;padding:1px 7px;white-space:nowrap}
+.hrow .lvl.problem{background:rgba(179,55,44,.13);color:var(--bad)}
+.hrow .lvl.warning{background:rgba(162,112,26,.15);color:var(--warn)}
+.hrow .lvl.ok{background:rgba(15,123,92,.13);color:var(--good)}
+.hrow .hw{flex:1 1 320px;min-width:0;overflow-wrap:anywhere}
+.hrow .hw .fix{display:block;margin-top:3px;color:var(--ink-2);font-size:12.8px}
+.hrow .hw .when{display:block;margin-top:2px;color:var(--ink-3);font-size:12px}
+
 /* signed-in account button: squared like the rest of the header (matches Team HQ) */
 #rs-account{flex:0 0 auto;display:inline-flex;align-items:center}
 #rs-account .rs-who,#rs-account .rs-signin{border-radius:4px}
@@ -520,6 +534,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     <button type="button" data-hq="new" title="New Code"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg><span>New Code</span></button>
     <button type="button" data-hq="scans" title="Scan Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Scan Activity</span></button>
     <button type="button" data-hq="scanner" title="What Scanners See"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span>What Scanners See</span></button>
+    <button type="button" data-hq="health" title="System Health" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>System Health</span><b class="nbadge" id="health-n" hidden></b></button>
   </nav>
   <div class="mast-right">
     <button class="theme-btn" id="theme-btn" type="button"><svg class="ti ti-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6.4 6.4 0 009 9 9 9 0 11-9-9z"/></svg><svg class="ti ti-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.4v2.3M12 19.3v2.3M4.2 4.2l1.7 1.7M18.1 18.1l1.7 1.7M2.4 12h2.3M19.3 12h2.3M4.2 19.8l1.7-1.7M18.1 5.9l1.7-1.7"/></svg><span id="theme-lab">Dark Mode</span></button>
@@ -605,6 +620,27 @@ const DAY=864e5;
 const store={ get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
               set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} },
               del(k){ try{ localStorage.removeItem(k); }catch(e){} } };
+
+/* ── System Health (CN-120) ──
+   Problems the page notices in the background (GitHub's hourly limit, the save relay, the scan
+   list phones read, scan counts that couldn't be read, the scan log going quiet) are never a
+   pop-up, banner or toast. They are kept here and shown on the System Health page, which only
+   Jonna sees, with what's wrong, since when, and what fixes it. Messages about the person's own
+   action (their change is kept and will save, they're offline) stay, worded calmly. */
+const JONNA='jcritchley@mismo.org';
+const Health={
+  items:{},
+  set(key,level,what,fix){ const was=this.items[key]; this.items[key]={key,level,what,fix,since:was?was.since:Date.now()}; this.paint(); },
+  clear(key){ if(!this.items[key]) return; delete this.items[key]; this.paint(); },
+  list(){ const o={problem:0,warning:1}; return Object.values(this.items).sort((a,b)=>o[a.level]-o[b.level]||a.since-b.since); },
+  paint(){
+    const L=this.list(), n=$('#health-n');
+    if(n){ n.hidden=!L.length||!isJonna(); n.textContent=L.length; n.classList.toggle('warn',!!L.length&&L.every(x=>x.level==='warning'));
+      n.setAttribute('aria-label',plural(L.length,'problem or warning','problems or warnings')); }
+    if(S.view==='health' && S.user && !$('#app').hidden) render();
+  }
+};
+function isJonna(){ return !!(S.user && String(S.user.email||'').toLowerCase()===JONNA); }
 
 const PLACE_TYPES=['Printed Flyer or Handout','Banner or Poster','Name Badge','Presentation Slide','Email','Website','Social Media','Booth or Signage','Other'];
 const STATUS={ active:'Live', soon:'Expiring Soon', scheduled:'Not Started', expired:'Expired', off:'Turned Off' };
@@ -723,13 +759,20 @@ function relayMessage(j,status,method){
   if(c==='CONFLICT') return 'Someone else saved at the same moment.';
   if(c==='VIEW_ONLY') return 'Your account can view the QR codes but can’t change them.';
   if(c==='NO_ACCESS') return method==='GET'?'Your account doesn’t have access to the QR codes.':'Your account can view the QR codes but can’t change them.';
-  if(c==='UNKNOWN_PROJECT') return 'MISMO’s save service doesn’t know this tool yet.';
-  if(c==='PATH_NOT_WRITABLE') return 'MISMO’s save service won’t let this tool write that file.';
-  if(c==='TOKEN'||c==='GITHUB') return 'MISMO’s save service couldn’t reach GitHub'+(j.message?' ('+j.message+')':'')+'. If this tool is new, its repositories may still need to be added to the relay’s GitHub token.';
-  if(c==='CORRUPT') return 'The saved codes file isn’t readable.';
   if(c==='TOO_LARGE') return 'That’s too much to save in one go.';
-  return (j&&j.message)||('The save service answered '+status+'.');
+  /* anything on MISMO's side: a calm line for the person, the detail on System Health (CN-120) */
+  return method==='GET'?'The codes couldn’t be read just now. Try again in a moment.':'That didn’t go through. Try again in a moment.';
 }
+/* the technical detail of an answer on MISMO's side, for System Health only (CN-120) */
+function relayDetail(j,status){
+  const c=j&&j.error, m=j&&j.message?' ('+j.message+')':'';
+  if(c==='UNKNOWN_PROJECT') return 'The save relay doesn’t know this tool’s project'+m+'.';
+  if(c==='PATH_NOT_WRITABLE') return 'The save relay won’t let this tool write that file'+m+'.';
+  if(c==='TOKEN'||c==='GITHUB') return 'The save relay couldn’t reach GitHub'+m+'.';
+  if(c==='CORRUPT') return 'The saved codes file (qr-data data/codes.json) isn’t readable.';
+  return 'The save relay answered '+status+(c?' '+c:'')+m+'.';
+}
+const QUIET_ERRORS=['CONFLICT','VIEW_ONLY','NO_ACCESS','TOO_LARGE','NOT_FOUND'];
 /* ── GitHub's hourly limit (CN-117, the app side of CN-014) ──
    Every MISMO app shares the relay's one GitHub account and its 5,000 calls an hour. A rate-limit
    answer (HTTP 429, error RATE_LIMITED, or GitHub's "rate limit exceeded") pauses every relay call
@@ -749,21 +792,23 @@ const Limit={
     if(!(t>now) || t>now+65*60e3) t=now+this.PAUSE;
     this.until=Math.max(this.until,t);
     clearTimeout(this.timer); this.timer=setTimeout(()=>this.ended(),this.until-now+1000);
+    Health.set('limit','warning','GitHub’s hourly limit for MISMO’s save relay was reached. This page paused its reads and saves until about '+fmtT(this.until)+'.',
+      'Nothing to do: it starts again by itself, and any change made meanwhile is kept and saved then. If it happens often, the relay’s shared limit (CN-014) needs a look.');
     waitLine();
   },
   ended(){ if(this.on()){ clearTimeout(this.timer); this.timer=setTimeout(()=>this.ended(),this.until-Date.now()+1000); return; }
-    waitLine(); Site.flush().then(()=>Poll.tick(true)); },
-  error(){ return relayError('RATE_LIMITED','GitHub’s hourly limit for MISMO’s save service was reached. It goes again at '+fmtT(this.until)+'.',429); }
+    Health.clear('limit'); waitLine(); Site.flush().then(()=>Poll.tick(true)); },
+  error(){ return relayError('RATE_LIMITED','This will go through at about '+fmtT(this.until)+'.',429); }
 };
-/* the quiet line at the bottom of the page while a save waits (or reads are paused) */
+/* the quiet line at the bottom of the page while the person's own save waits. Paused reads are
+   not shown here: they go on System Health (CN-120). */
 function waitLine(){
   if(PREVIEW) return;
   let el=$('#rl-line');
   if(!el){ el=document.createElement('div'); el.id='rl-line'; el.className='rlline'; el.setAttribute('role','status'); el.hidden=true; document.body.appendChild(el); }
   const n=Site.queue.length, when=Limit.on()?fmtT(Limit.until):'';
-  if(n) el.textContent=(n===1?'Your change is':'Your '+n+' changes are')+' kept here and will save shortly'+(when?' (about '+when+')':'')+'. GitHub’s hourly limit was reached.';
-  else if(Limit.on()) el.textContent='Updates from others pause until about '+when+' (GitHub’s hourly limit).';
-  el.hidden=!(n||Limit.on());
+  if(n) el.textContent=(n===1?'Your change is':'Your '+n+' changes are')+' kept here and will save shortly'+(when?' (about '+when+')':'')+'.';
+  el.hidden=!n;
 }
 window.addEventListener('beforeunload',e=>{ if(LIVE&&Site.queue.length){ e.preventDefault(); e.returnValue=''; } });
 /* One door to the relay. A signed-out save opens "Sign in to finish saving" and then goes
@@ -781,9 +826,9 @@ async function relayCall(method,path,body,again){
     r=await fetch(CONFIG.relayUrl+'/'+path,{method,cache:'no-store',
       headers:Object.assign({Authorization:'Bearer '+RS.token()},body?{'Content-Type':'application/json'}:{}),
       body:body?JSON.stringify(body):undefined});
-  }catch(e){ throw relayError('OFFLINE','Couldn’t reach MISMO’s save service. Check your connection and try again.'); }
+  }catch(e){ throw relayError('OFFLINE','You seem to be offline. Check your connection and try again.'); }
   const j=await r.json().catch(()=>({}));
-  if(r.ok) return j;
+  if(r.ok){ Health.clear('relay'); return j; }
   if(Limit.is(r,j)){ Limit.hit(r,j); throw Limit.error(); }
   if(r.status===401 && !again){
     try{ await RS.signIn({reason:'expired'}); }catch(e){}
@@ -793,6 +838,9 @@ async function relayCall(method,path,body,again){
   if(r.status===403 && j.error==='NO_ACCESS' && method==='GET'){
     try{ RS.signIn({reason:'no-access',toolName:CONFIG.toolName,gated:true}); }catch(e){}
   }
+  if(r.status!==404 && r.status!==401 && !QUIET_ERRORS.includes(j.error))
+    Health.set('relay','problem',relayDetail(j,r.status)+' ('+method+' '+path.split('/')[0]+')',
+      'Saves and reads from this page fail until it’s fixed: check the save relay and its GitHub token for the qr and qr-routes projects.');
   throw relayError(j.error||('HTTP_'+r.status), relayMessage(j,r.status,method), r.status);
 }
 const sortKeys=o=>{ if(!o||typeof o!=='object'||Array.isArray(o)) return o; const out={}; Object.keys(o).sort().forEach(k=>out[k]=sortKeys(o[k])); return out; };
@@ -879,11 +927,11 @@ const Site={
       for(let t=0;t<4;t++){
         try{
           await relayCall('POST',CONFIG.routesProject+'/commit',{files:[{path:'data/routes.json',content:text}],message:'Update the QR scan list'});
-          this.routesText=text; this.routes={ok:true,msg:'',busy:false}; return true;
+          this.routesText=text; this.routes={ok:true,msg:'',busy:false}; routesHealth(); return true;
         }catch(e){ if(e.status!==409 || t===3) throw e; await sleep(400*(t+1)); }
       }
     }catch(e){ if(e.code==='RATE_LIMITED'){ this.routes.busy=false; this.routesDue=true; return true; }
-      this.routes={ok:false,msg:e.message||'',busy:false}; return false; }
+      this.routes={ok:false,msg:(e.code&&e.code!=='OFFLINE'?relayDetail({error:e.code},e.status):e.message)||'',busy:false}; routesHealth(); return false; }
     return false;
   },
   /* On load: is the public scan list the same as the records? If not, fix it (editors) or
@@ -901,13 +949,13 @@ const Site={
     const want=this.routesFrom(this.codes).codes;
     if(have && JSON.stringify(sortKeys(have))===JSON.stringify(sortKeys(want))){
       this.routesText=JSON.stringify(this.routesFrom(this.codes),null,1)+'\n';
-      this.routes={ok:true,msg:'',busy:false}; return; }
+      this.routes={ok:true,msg:'',busy:false}; routesHealth(); return; }
     if(fromRepo) this.lastRoutesAt=0;
     /* GitHub takes about a minute to put a new file on the website, so a save made in the last
        two minutes is not treated as missing */
     if(this.lastRoutesAt && Date.now()-this.lastRoutesAt<120000) return;
     if(S.canEdit){ const ok=await this.publishRoutes(); if(ok) this.lastRoutesAt=Date.now(); }
-    else this.routes={ok:false,msg:'The public scan list is behind the saved codes. Ask someone who can edit to open this page.',busy:false};
+    else { this.routes={ok:false,msg:'It is behind the saved codes; this account can’t update it.',busy:false}; routesHealth(); }
   },
   /* First run: codes in the old public codes.json, or held in this browser for upload, move
      into the private records. */
@@ -939,7 +987,11 @@ const Site={
     const months=[], d=new Date(); d.setDate(1);
     const stop=new Date(first); stop.setDate(1); stop.setHours(0,0,0,0);
     while(d>=stop && months.length<24){ months.push(d.getFullYear()+'-'+pad(d.getMonth()+1)); d.setMonth(d.getMonth()-1); }
-    const got=await Promise.all(months.map(m=>relayCall('GET',CONFIG.codesProject+'/data/scans-'+m).catch(()=>null)));
+    const bad=[];
+    const got=await Promise.all(months.map(m=>relayCall('GET',CONFIG.codesProject+'/data/scans-'+m).catch(e=>{ if(e.status!==404 && e.code!=='RATE_LIMITED') bad.push(m); return null; })));
+    if(bad.length) Health.set('scans','warning','Scan counts for '+bad.sort().join(', ')+' couldn’t be read (qr-data data/scans-YYYY-MM.json), so Scan Activity is missing them.',
+      'Reload the page in a while. If it keeps happening, check the save relay’s access to qr-data.');
+    else Health.clear('scans');
     const out=[];
     got.forEach(b=>{ const L=b&&b.data&&Array.isArray(b.data.list)?b.data.list:[];
       L.forEach(s=>{ if(!s||!s.code) return; const at=typeof s.at==='number'?s.at:Date.parse(s.at); if(!isFinite(at)) return;
@@ -949,7 +1001,9 @@ const Site={
   },
   async load(){
     this.codes=await this.readCodes();
-    try{ this.moved=await this.moveOldCodes(); }catch(e){ this.moved=0; toast('Couldn’t move the older codes across: '+(e.message||'')); }
+    try{ this.moved=await this.moveOldCodes(); Health.clear('move'); }catch(e){ this.moved=0;
+      Health.set('move','problem','Codes from the old public codes.json (or held in a browser) couldn’t be moved into qr-data: '+(e.message||'')+'.',
+        'Open the page again later as an editor; it tries again every time it opens.'); }
     try{ this.scans=await this.readScans(); }catch(e){ this.scans=[]; }
     await this.checkRoutes();
   },
@@ -1132,10 +1186,7 @@ const previewBar=()=>{
   if(PREVIEW) return '<div class="previewbar"><div><b>Preview Mode.</b> These are sample codes kept in this browser only. Nothing made here is live.</div></div>';
   let bar='';
   if(!S.canEdit) bar+='<div class="note info"><b>View only.</b> Your account can see every code and its scans but can’t make or change codes.</div>';
-  if(Site.routes.ok) return bar;
-  return bar+'<div class="publishbar"><div class="pb-t"><b>The codes are saved, but the scan list phones read didn’t update.</b> '+
-    'Until it does, scanning may follow the old link or dates.'+(Site.routes.msg?' <span class="why">'+esc(Site.routes.msg)+'</span>':'')+'</div>'+
-    (S.canEdit?'<div class="btnrow"><button class="btn small" type="button" data-publish="routes"'+(Site.routes.busy?' disabled':'')+'>Try Again</button></div>':'')+'</div>';
+  return bar;   /* a scan list that didn't update is on System Health (CN-120), not here */
 };
 const foot=()=>'<div class="foot">Build '+esc(CONFIG.build)+(PREVIEW?' · Preview Mode':'')+' · Codes point to '+esc(scanBase())+'</div>';
 
@@ -1279,7 +1330,7 @@ function vScans(){
   const rows=list.slice(0,25).map(s=>{ const k=c(s.code); return '<tr class="clk" data-open="'+esc(s.code)+'"><td class="nw">'+esc(fmtDT(s.at))+'</td><td>'+esc(k.purpose||s.code)+'</td><td>'+esc(k.place||'')+'</td><td class="nw">'+esc(s.device)+'</td><td class="nw">'+esc(s.region)+'</td><td class="nw">'+
     (s.outcome==='sent'?'Sent to link':s.outcome==='early'?'Not started page':'No longer active page')+'</td></tr>'; }).join('');
   return '<div class="vhead"><div class="grow"><h1>Scan Activity</h1><p>'+plural(tot,'scan')+' in '+lab+', from '+plural(codesHit,'code')+'.</p></div><div class="seg" role="group" aria-label="Period">'+seg+'</div></div>'+previewBar()+
-  (LIVE?'<div class="note info">'+(CONFIG.scanLogUrl?'<b>Scans are counted automatically.</b> A new scan is saved within a few seconds and shows up here the next time the page loads.':'<b>Scan counting isn’t switched on yet.</b> Scans will show up here once the QR Scan Log flow is connected.')+'</div>':'')+'<div class="stats"><div class="stat"><span class="lab">Total Scans</span><span class="val">'+num(tot)+'</span><span class="sub">'+esc(lab.charAt(0).toUpperCase()+lab.slice(1))+'</span></div>'+
+  (LIVE&&CONFIG.scanLogUrl?'<div class="note info"><b>Scans are counted automatically.</b> A new scan is saved within a few seconds and shows up here the next time the page loads.</div>':'')+'<div class="stats"><div class="stat"><span class="lab">Total Scans</span><span class="val">'+num(tot)+'</span><span class="sub">'+esc(lab.charAt(0).toUpperCase()+lab.slice(1))+'</span></div>'+
     '<div class="stat"><span class="lab">Sent to Their Link</span><span class="val">'+num(sent)+'</span><span class="sub">'+pct(sent,tot)+'% of scans</span></div>'+
     '<div class="stat'+(dead?' warn':'')+'"><span class="lab">Reached an Ended Code</span><span class="val">'+num(dead)+'</span><span class="sub">Saw the no-longer-active page</span></div>'+
     '<div class="stat"><span class="lab">Codes Scanned</span><span class="val">'+num(codesHit)+'</span><span class="sub">of '+num(S.codes.length)+' on record</span></div></div>'+
@@ -1377,11 +1428,11 @@ function wireCode(id){
   $('#c-delgo').addEventListener('click',async()=>{ const g=$('#c-delgo'); g.disabled=true; g.textContent='Deleting…';
     try{ await Data.deleteCode(id); }catch(e){ g.disabled=false; g.textContent='Delete It'; toast(e.message||'Not deleted. Try again.'); return; }
     closePanel(); await refresh(); render();
-    toast(LIVE?liveSaid('Deleted '+id+'. Scans show the no-longer-active page within about a minute.','Deleted '+id+', but the scan list didn’t update. Use Try Again at the top.'):'Deleted '+id+'.'); });
+    toast(LIVE?liveSaid('Deleted '+id+'. Scans show the no-longer-active page within about a minute.','Deleted '+id+'. Scans show the no-longer-active page within a few minutes.'):'Deleted '+id+'.'); });
   const offgo=$('#c-offgo'); if(offgo) offgo.addEventListener('click',async()=>{ const why=$('#c-reason').value.trim();
     offgo.disabled=true;
     try{ await Data.updateCode(id,{off:true,offReason:why},[{at:Date.now(),by:S.user.name,what:'Turned the code off'+(why?': '+why:'')}]); }catch(e){ offgo.disabled=false; toast(e.message||'Not turned off. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Turned off. Scans show the no-longer-active page within about a minute.','Turned off and saved, but the scan list didn’t update. Use Try Again at the top.'):'Turned off. Scans now show the no-longer-active page.'); });
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Turned off. Scans show the no-longer-active page within about a minute.','Turned off and saved. Scans show the no-longer-active page within a few minutes.'):'Turned off. Scans now show the no-longer-active page.'); });
   const on=$('#c-on'); if(on) on.addEventListener('click',async()=>{ on.disabled=true;
     try{ await Data.updateCode(id,{off:false,offReason:''},[{at:Date.now(),by:S.user.name,what:'Turned the code back on'}]); }catch(e){ on.disabled=false; toast(e.message||'Not turned back on. Try again.'); return; }
     S.justMade=null; await refresh(); renderPanel();
@@ -1398,7 +1449,7 @@ function wireCode(id){
     const sg=$('#c-savego'); sg.disabled=true;
     /* only the fields changed in the panel are sent, laid over the newest copy (November 5, 2026) */
     try{ await Data.updateCode(id,patch,entries,{base:c,line}); }catch(e){ sg.disabled=false; toast(e.message||'Not saved. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Saved. Scans follow the change within about a minute.','Saved, but the scan list didn’t update. Use Try Again at the top.'):'Saved.');
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Saved. Scans follow the change within about a minute.','Saved. Scans follow the change within a few minutes.'):'Saved.');
   });
 }
 
@@ -1418,6 +1469,42 @@ $('#panel-wide').addEventListener('click',()=>{ const p=$('#panel'), w=p.classLi
 document.addEventListener('keydown',e=>{ if(e.key==='Escape' && $('#panel').classList.contains('on') && !e.target.closest('.railfind')) closePanel(); });
 document.addEventListener('click',e=>{ const r=e.target.closest('#panel [data-open]'); if(r){ openCode(r.getAttribute('data-open')); } });
 
+/* ── System Health (CN-120): only Jonna sees it ── */
+function routesHealth(){
+  if(Site.routes.ok) return Health.clear('routes');
+  Health.set('routes','problem','The scan list phones read (qr data/routes.json) didn’t update'+(Site.routes.msg?': '+Site.routes.msg:'.')+' Until it does, a scan may follow an old link or old dates.',
+    'Use Try Again here. The page also tries again by itself every few minutes while someone who can edit has it open.');
+}
+/* a problem only this tool can see: the scan log going quiet while codes are live */
+function scanLogHealth(){
+  if(!LIVE) return;
+  if(!CONFIG.scanLogUrl){ Health.set('scanlog','problem','Scans aren’t being counted: CONFIG.scanLogUrl (the QR Scan Log flow’s address) is empty.','Put the flow’s HTTP address in CONFIG.scanLogUrl in index.html.'); return; }
+  if(Health.items.scans) return Health.clear('scanlog');   /* counts that couldn't be read say so already */
+  const T=today(), old=Date.now()-30*DAY;
+  const live=S.codes.filter(c=>isLive(statusOf(c,T)) && (c.created||0)<old);
+  const last=S.scans.length?S.scans[0].at:0;
+  if(live.length && last<old) Health.set('scanlog','problem',(last?'No scan recorded since '+fmtD(iso(new Date(last))):'No scans recorded at all')+
+    ', though '+plural(live.length,'code has','codes have')+' been live for over 30 days. The QR Scan Log flow may have stopped running.',
+    'Scan one of the live codes. If it doesn’t show in Scan Activity after a reload, open the QR Scan Log flow in Power Automate and turn it back on or fix it.');
+  else Health.clear('scanlog');
+}
+function vHealth(){
+  if(!isJonna()) return vOverview();
+  const L=Health.list(), last=S.scans.length?S.scans[0].at:0;
+  const row=x=>'<div class="hqrow hrow" data-health="'+esc(x.key)+'"><span class="lvl '+x.level+'">'+(x.level==='problem'?'Problem':'Warning')+'</span><div class="hw">'+esc(x.what)+
+    '<span class="fix">'+esc(x.fix)+'</span><span class="when">Since '+esc(fmtDT(x.since))+'</span>'+
+    (x.key==='routes'&&S.canEdit?'<div class="btnrow" style="margin-top:8px"><button class="btn small" type="button" data-publish="routes"'+(Site.routes.busy?' disabled':'')+'>Try Again</button></div>':'')+'</div></div>';
+  const ok=(t,d)=>'<div class="hqrow hrow"><span class="lvl ok">'+t+'</span><div class="hw">'+d+'</div></div>';
+  return '<div class="vhead"><div class="grow"><h1>System Health</h1><p>Problems this page notices in the background are kept here instead of pop-ups. Only you see this page.</p></div></div>'+previewBar()+
+    '<div class="hqrows">'+(L.length?L.map(row).join(''):'<div class="empty">No problems or warnings since this page opened.</div>')+'</div>'+
+    '<h2 style="font-size:15px;margin:26px 0 10px">What It Watches</h2><div class="hqrows">'+
+    ok('Saving','Codes are read from and saved to qr-data data/codes.json through MISMO’s save relay'+(LIVE?'':' (Preview Mode: in this browser only)')+'.')+
+    ok('Scan List','data/routes.json in GitMISMO/qr, rewritten after each save and checked every 15 minutes'+(LIVE?(Site.routes.ok?': up to date.':': behind (see above).'):'.'))+
+    ok('Scan Log','Each scan goes to the QR Scan Log flow, which writes qr-data data/scans-YYYY-MM.json. Newest scan: '+(last?esc(fmtDT(last)):'none yet')+'. A Problem shows if live codes get no scans for 30 days.')+
+    ok('Hourly Limit','GitHub’s hourly limit for the save relay'+(Limit.on()?': reads and saves paused until about '+esc(fmtT(Limit.until))+'.':': not reached.'))+
+    '</div>'+foot();
+}
+
 /* ── routing and rendering ── */
 function go(view,filter){ S.view=view; if(filter) S.filter=filter; $$('.hq nav button[data-hq]').forEach(b=>{ if(b.getAttribute('data-hq')===view) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   try{ history.replaceState(null,'','#'+view); }catch(e){}
@@ -1425,7 +1512,7 @@ function go(view,filter){ S.view=view; if(filter) S.filter=filter; $$('.hq nav b
 function render(){
   const v=$('#view');
   if(S.view==='new' && $('#newform')) S.draft=readDraft();
-  const fn={overview:vOverview,codes:vCodes,new:vNew,scans:vScans,scanner:vScanner}[S.view]||vOverview;
+  const fn={overview:vOverview,codes:vCodes,new:vNew,scans:vScans,scanner:vScanner,health:vHealth}[S.view]||vOverview;
   v.innerHTML=fn();
   if(S.view==='codes'){ const inp=$('#code-filter'); if(inp){ inp.addEventListener('input',()=>{ S.text=inp.value; const pos=inp.selectionStart; render(); const n=$('#code-filter'); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }); } }
   if(S.view==='scans'){ const fi=$('#scanfile'); if(fi) fi.addEventListener('change',()=>{ if(fi.files&&fi.files[0]) loadScanFile(fi.files[0]); }); }
@@ -1449,7 +1536,7 @@ $$('.hq nav button[data-hq]').forEach(b=>b.addEventListener('click',()=>go(b.get
 async function publish(kind){
   if(kind!=='routes') return;
   /* CN-117: while a save waits out GitHub's hourly limit, the scan list goes right after it */
-  if(Site.queue.length||Limit.on()){ Site.routesDue=true; toast('The scan list updates by itself'+(Limit.on()?' at about '+fmtT(Limit.until):' once the waiting changes save')+' (GitHub’s hourly limit was reached).'); return; }
+  if(Site.queue.length||Limit.on()){ Site.routesDue=true; toast('The scan list updates by itself'+(Limit.on()?' at about '+fmtT(Limit.until):' once the waiting changes save')+'.'); return; }
   render();
   /* the scan list is written from the newest records, never from a copy this page has held
      for a while: that could switch a code someone just turned off back on (November 5, 2026) */
@@ -1487,10 +1574,12 @@ async function startApp(u){
   document.body.classList.toggle('viewonly',!S.canEdit);
   $('#view').innerHTML='<div class="note info"><b>Loading the codes…</b></div>';
   try{ if(LIVE) await Site.load(); await refresh(); }catch(e){
-    if(e.code==='RATE_LIMITED'){ $('#view').innerHTML='<div class="note info"><b>The codes will load shortly.</b> GitHub’s hourly limit for MISMO’s save service was reached; this page tries again by itself at about '+esc(fmtT(Limit.until))+'.</div>';
+    if(e.code==='RATE_LIMITED'){ $('#view').innerHTML='<div class="note info"><b>The codes will load shortly.</b> This page tries again by itself at about '+esc(fmtT(Limit.until))+'.</div>';
       setTimeout(()=>startApp(u),Math.max(0,Limit.until-Date.now())+1500); return; }
     $('#view').innerHTML='<div class="note"><b>The codes didn’t load.</b> '+esc(e.message||'')+' Reload the page to try again.</div>'; return; }
-  const h=(location.hash||'').replace('#',''); go(['overview','codes','new','scans','scanner'].includes(h)&&(h!=='new'||S.canEdit)?h:'overview');
+  const hb=$('.hq nav button[data-hq="health"]'); if(hb) hb.hidden=!isJonna();
+  scanLogHealth(); Health.paint();
+  const h=(location.hash||'').replace('#',''); go(['overview','codes','new','scans','scanner','health'].includes(h)&&(h!=='new'||S.canEdit)&&(h!=='health'||isJonna())?h:'overview');
   if(LIVE && Site.moved) toast('Moved '+plural(Site.moved,'code')+' into MISMO’s private storage.');
   if(LIVE) Poll.start();
 }
@@ -1517,7 +1606,7 @@ const Poll={
     try{
       if(Site.queue.length || Site.routesDue) await Site.flush();    /* a waiting save goes first */
       if(document.hidden || Limit.on()) return;
-      const now=Date.now(), routesDue=now-this.lastRoutes>=this.ROUTES;
+      const now=Date.now(), routesDue=now-this.lastRoutes>=(Site.routes.ok||!S.canEdit?this.ROUTES:this.CODES);
       if(now-this.lastCodes < this.every() && !S.behind && !routesDue) return;
       const busy=(S.view==='new') || ($('#c-save')&&!$('#c-save').hidden) || document.activeElement&&document.activeElement.matches&&document.activeElement.matches('input,select,textarea');
       if(now-this.lastCodes >= this.every()){
@@ -1531,11 +1620,12 @@ const Poll={
     finally{ this.running=false; }
   }
 };
-/* the message after a save on the live site (CN-117: a save that met GitHub's hourly limit is kept) */
+/* the message after a save on the live site (CN-117: a save that met GitHub's hourly limit is kept;
+   CN-120: never names GitHub, the relay or the scan list's trouble) */
 function liveSaid(ok,bad){
-  if(Site.queuedNow) return 'Kept on this page. It will save shortly; GitHub’s hourly limit was reached.';
-  if(Site.routesDue) return 'Saved. The scan list phones read updates shortly (GitHub’s hourly limit was reached).';
-  return Site.routes.ok?ok:bad;
+  if(Site.queuedNow) return 'Kept on this page. It will save shortly.';
+  if(Site.routesDue) return 'Saved. Scans follow the change shortly.';
+  return Site.routes.ok?ok:bad;   /* bad is calm too: the scan list is retried by itself and shown on System Health (CN-120) */
 }
 /* an open panel says so when someone else saves (or deletes) the code it shows */
 function staleNotice(){
