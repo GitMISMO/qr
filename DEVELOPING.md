@@ -14,7 +14,7 @@
 `tests/run.js` opens the page in a headless browser (`tests/harness.js`) and checks that the
 scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
 phone-sized screen, below), and the browser's
-Back button (below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
+Back button (below), and the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
 
 ## The browser's Back button (CN-033)
 
@@ -46,3 +46,19 @@ Back button (below). The same checks run in GitHub Actions on every push (`.gith
   they appear with the masthead exactly as before. Never bring back a card or a header for a live code.
 - `npm test` checks this on a phone-sized screen through the live path (resources.mismo.org, served by the test),
   sampling every frame: plain navy only, the spinner on a slow lookup, and the cards still shown.
+
+## GitHub's hourly limit (CN-117, the app side of CN-014)
+
+Every MISMO app shares the save relay's one GitHub account and its 5,000 calls an hour. So:
+
+- **Reads** (`Poll` in `index.html`): the codes file every 2 minutes, every 3 once nobody has touched the page for
+  10 minutes (`Poll.CODES`, `Poll.CODES_IDLE`); the scan-list check every 15 (`Poll.ROUTES`). Scan counts are read only
+  when the page opens. Nothing while the tab is hidden (`document.hidden`); when it shows again, one catch-up read if one
+  came due. Don't add a re-read on a timer or on focus anywhere else.
+- **A rate-limit answer** (HTTP 429, error `RATE_LIMITED`, or a message containing "rate limit exceeded") is caught in
+  `relayCall` (`Limit`): every relay call from the page stops for 5 minutes, or until the reset time the answer gives.
+- **A save that meets it** is kept (`Site.hold`): shown on the page at once, with a quiet line at the bottom ("kept here
+  and will save shortly"), and sent by `Site.flush()` when the pause ends, onto the newest records, followed by the scan
+  list. It is never taken back. Closing the tab while one waits asks first.
+- This system has no GitHub jobs that use a MISMOGH key (`checks.yml` uses none; the scan log is a Power Automate flow).
+- `npm test` checks all of this with the page's clock run forward.

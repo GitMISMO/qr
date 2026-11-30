@@ -425,6 +425,11 @@ html[data-scan] body > :not(#scan-screen){display:none!important}
 .signcard .btn{width:100%;justify-content:center;margin-top:16px}
 .formerr{margin-top:12px;font-size:12.8px;color:var(--bad);font-weight:600}
 
+/* CN-117: the quiet line while a save waits out GitHub's hourly limit */
+.rlline{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:60;max-width:min(560px,calc(100vw - 28px));
+  background:var(--surface);color:var(--ink-2,var(--ink));border:1px solid var(--border-strong);border-radius:6px;
+  padding:7px 12px;font-size:12.5px;line-height:1.35;box-shadow:0 4px 14px rgba(6,32,47,.12)}
+
 /* signed-in account button: squared like the rest of the header (matches Team HQ) */
 #rs-account{flex:0 0 auto;display:inline-flex;align-items:center}
 #rs-account .rs-who,#rs-account .rs-signin{border-radius:4px}
@@ -725,6 +730,42 @@ function relayMessage(j,status,method){
   if(c==='TOO_LARGE') return 'That’s too much to save in one go.';
   return (j&&j.message)||('The save service answered '+status+'.');
 }
+/* ── GitHub's hourly limit (CN-117, the app side of CN-014) ──
+   Every MISMO app shares the relay's one GitHub account and its 5,000 calls an hour. A rate-limit
+   answer (HTTP 429, error RATE_LIMITED, or GitHub's "rate limit exceeded") pauses every relay call
+   from this page for 5 minutes, or until the reset time the answer gives. A save made meanwhile is
+   kept on the page (Site.hold) and sent when the pause ends: never taken back, never lost. */
+const Limit={
+  until:0, PAUSE:5*60e3, timer:null,
+  on(){ return Date.now()<this.until; },
+  is(r,j){ return r.status===429 || (j&&j.error)==='RATE_LIMITED' || /rate limit exceeded/i.test(String((j&&j.message)||'')); },
+  hit(r,j){
+    const now=Date.now(); let t=0;
+    const at=v=>{ if(v==null||v==='') return 0; const n=Number(v); if(isFinite(n)&&n>0) return n<1e11?n*1000:n; const d=Date.parse(v); return isFinite(d)?d:0; };
+    t=at(j&&(j.resetAt||j.reset||j.retryAt));
+    if(!t&&j&&isFinite(Number(j.retryAfter))&&Number(j.retryAfter)>0) t=now+Number(j.retryAfter)*1000;
+    try{ if(!t){ const ra=Number(r.headers.get('Retry-After')); if(ra>0) t=now+ra*1000; } }catch(e){}
+    try{ if(!t) t=at(r.headers.get('X-RateLimit-Reset')); }catch(e){}
+    if(!(t>now) || t>now+65*60e3) t=now+this.PAUSE;
+    this.until=Math.max(this.until,t);
+    clearTimeout(this.timer); this.timer=setTimeout(()=>this.ended(),this.until-now+1000);
+    waitLine();
+  },
+  ended(){ if(this.on()){ clearTimeout(this.timer); this.timer=setTimeout(()=>this.ended(),this.until-Date.now()+1000); return; }
+    waitLine(); Site.flush().then(()=>Poll.tick(true)); },
+  error(){ return relayError('RATE_LIMITED','GitHub’s hourly limit for MISMO’s save service was reached. It goes again at '+fmtT(this.until)+'.',429); }
+};
+/* the quiet line at the bottom of the page while a save waits (or reads are paused) */
+function waitLine(){
+  if(PREVIEW) return;
+  let el=$('#rl-line');
+  if(!el){ el=document.createElement('div'); el.id='rl-line'; el.className='rlline'; el.setAttribute('role','status'); el.hidden=true; document.body.appendChild(el); }
+  const n=Site.queue.length, when=Limit.on()?fmtT(Limit.until):'';
+  if(n) el.textContent=(n===1?'Your change is':'Your '+n+' changes are')+' kept here and will save shortly'+(when?' (about '+when+')':'')+'. GitHub’s hourly limit was reached.';
+  else if(Limit.on()) el.textContent='Updates from others pause until about '+when+' (GitHub’s hourly limit).';
+  el.hidden=!(n||Limit.on());
+}
+window.addEventListener('beforeunload',e=>{ if(LIVE&&Site.queue.length){ e.preventDefault(); e.returnValue=''; } });
 /* One door to the relay. A signed-out save opens "Sign in to finish saving" and then goes
    through; nothing is ever dropped quietly. */
 async function relayCall(method,path,body,again){
@@ -734,6 +775,7 @@ async function relayCall(method,path,body,again){
     try{ await RS.signIn({reason:'expired'}); }catch(e){}
     if(!RS.token()) throw relayError('SIGNED_OUT', method==='GET'?'You’re signed out. Sign in to see the codes.':'You’re signed out, so this change was not saved.');
   }
+  if(Limit.on()) throw Limit.error();
   let r;
   try{
     r=await fetch(CONFIG.relayUrl+'/'+path,{method,cache:'no-store',
@@ -742,6 +784,7 @@ async function relayCall(method,path,body,again){
   }catch(e){ throw relayError('OFFLINE','Couldn’t reach MISMO’s save service. Check your connection and try again.'); }
   const j=await r.json().catch(()=>({}));
   if(r.ok) return j;
+  if(Limit.is(r,j)){ Limit.hit(r,j); throw Limit.error(); }
   if(r.status===401 && !again){
     try{ await RS.signIn({reason:'expired'}); }catch(e){}
     if(RS.token()) return relayCall(method,path,body,true);
@@ -756,6 +799,7 @@ const sortKeys=o=>{ if(!o||typeof o!=='object'||Array.isArray(o)) return o; cons
 
 const Site={
   codes:{}, sha:null, scans:[], moved:0,
+  queue:[], routesDue:false, queuedNow:false, flushing:false,
   routes:{ok:true,msg:'',busy:false},
   async readCodes(){
     const b=await relayCall('GET',CONFIG.codesProject+'/data/codes');
@@ -765,21 +809,56 @@ const Site={
   /* Save a change: apply it to the latest records, send it with the sha, and if someone
      saved first, read theirs and apply it again on top. Then refresh the public scan list. */
   async change(apply){
+    this.queuedNow=false;
+    /* GitHub's hourly limit (CN-117): the change is kept on the page and saved when it allows */
+    if(this.queue.length || Limit.on()) return this.hold(apply);
+    try{ this.codes=await this.put(apply,this.codes); }
+    catch(e){ if(e.code==='RATE_LIMITED') return this.hold(apply); throw e; }
+    await this.publishRoutes();
+  },
+  /* one save: applied to base, sent with the sha; if someone saved first, read theirs and apply again */
+  async put(apply,base){
     let last=null;
     for(let t=0;t<6;t++){
-      const next=clone(this.codes); apply(next);
+      const next=clone(base); apply(next);
       try{
         const b=await relayCall('PUT',CONFIG.codesProject+'/data/codes',{content:{docs:next},sha:this.sha});
-        this.sha=(b&&b.sha)||this.sha; this.codes=next; last=null; break;
+        this.sha=(b&&b.sha)||this.sha; return next;
       }catch(e){
         last=e;
         if(e.status!==409) throw e;
         await sleep(300*(t+1)+Math.random()*400);
-        this.codes=await this.readCodes();
+        base=await this.readCodes();
       }
     }
-    if(last) throw relayError('CONFLICT','Others kept saving at the same moment, so this change was not saved. Try again.',409);
-    await this.publishRoutes();
+    throw relayError('CONFLICT','Others kept saving at the same moment, so this change was not saved. Try again.',409);
+  },
+  /* A save that met the limit: shown on the page now, sent by flush() when the pause ends. */
+  hold(apply){
+    const next=clone(this.codes); apply(next);
+    this.codes=next; this.queue.push(apply); this.routesDue=true; this.queuedNow=true;
+    waitLine();
+  },
+  async flush(){
+    if(this.flushing || Limit.on() || (!this.queue.length && !this.routesDue)) return;
+    this.flushing=true;
+    const q=this.queue.slice(), lost=[];
+    const all=docs=>{ lost.length=0; q.forEach(f=>{ try{ f(docs); }catch(e){ lost.push(e.message||'A change couldn’t be applied.'); } }); };
+    const onTop=docs=>{ let d=clone(docs); this.queue.forEach(f=>{ try{ f(d); }catch(e){} }); return d; };
+    try{
+      if(q.length){
+        let saved;
+        try{ saved=await this.put(all,await this.readCodes()); }
+        catch(e){ if(['RATE_LIMITED','OFFLINE','SIGNED_OUT','NO_SIGNIN'].includes(e.code)) return; this.queue.splice(0,q.length); this.codes=onTop(this.codes);
+          toast('A change that was waiting couldn’t be saved: '+(e.message||'try again')+'.'); S.behind=true; return; }
+        this.queue.splice(0,q.length);
+        this.codes=onTop(saved);            /* anything kept while this was sending stays on the page */
+        if(lost.length) toast(lost[0]); else if(!this.queue.length) toast('Your waiting '+(q.length===1?'change is':'changes are')+' saved.');
+        S.behind=true;
+      }
+      if(!this.queue.length && this.routesDue){ this.routesDue=false; await this.publishRoutes(); S.behind=true; }
+    }finally{ this.flushing=false; waitLine(); }
+    if(this.queue.length && !Limit.on()) return this.flush();
   },
   routesFrom(docs){
     const out={};
@@ -793,6 +872,8 @@ const Site={
     const text=JSON.stringify(this.routesFrom(this.codes),null,1)+'\n';
     /* nothing phones read has changed (a note, the purpose): no commit */
     if(!force && text===this.routesText && this.routes.ok) return true;
+    /* never publish changes that are still waiting to be saved; flush() publishes after them */
+    if(this.queue.length || Limit.on()){ this.routesDue=true; return true; }
     this.routes.busy=true;
     try{
       for(let t=0;t<4;t++){
@@ -801,12 +882,14 @@ const Site={
           this.routesText=text; this.routes={ok:true,msg:'',busy:false}; return true;
         }catch(e){ if(e.status!==409 || t===3) throw e; await sleep(400*(t+1)); }
       }
-    }catch(e){ this.routes={ok:false,msg:e.message||'',busy:false}; return false; }
+    }catch(e){ if(e.code==='RATE_LIMITED'){ this.routes.busy=false; this.routesDue=true; return true; }
+      this.routes={ok:false,msg:e.message||'',busy:false}; return false; }
     return false;
   },
   /* On load: is the public scan list the same as the records? If not, fix it (editors) or
      say so (view-only). */
   async checkRoutes(){
+    if(this.queue.length || this.routesDue || Limit.on()) return;
     let have=null, fromRepo=false;
     /* the copy in the repository itself: the website's copy lags a save by a minute or more */
     try{ const b=await relayCall('GET',CONFIG.routesProject+'/data/routes'); have=(b&&b.data&&b.data.codes)||{}; fromRepo=true; }catch(e){}
@@ -870,7 +953,7 @@ const Site={
     try{ this.scans=await this.readScans(); }catch(e){ this.scans=[]; }
     await this.checkRoutes();
   },
-  async reload(){ const before=JSON.stringify(this.codes); this.codes=await this.readCodes(); return before!==JSON.stringify(this.codes); },
+  async reload(){ if(this.queue.length) return false; const before=JSON.stringify(this.codes); this.codes=await this.readCodes(); return before!==JSON.stringify(this.codes); },
   pendingCount(){ return 0; },
   async listCodes(){ return Object.values(this.codes).map(c=>Object.assign({history:[]},c)); },
   async listScans(){ return this.scans; },
@@ -1183,6 +1266,7 @@ async function createFromForm(){
   const sb=$('#newform button[type=submit]'); if(sb){ sb.disabled=true; sb.textContent='Saving…'; }
   try{ await Data.createCode(c); }catch(e){ if(sb){ sb.disabled=false; sb.textContent='Create QR Code'; } toast(e.message||'The code wasn’t saved. Try again.'); return; }
   S.draft=null; S.justMade=c.id; await refresh(); go('codes'); openCode(c.id);
+  if(LIVE&&Site.queuedNow) toast(liveSaid('',''));
 }
 
 /* ── Scan Activity ── */
@@ -1293,15 +1377,15 @@ function wireCode(id){
   $('#c-delgo').addEventListener('click',async()=>{ const g=$('#c-delgo'); g.disabled=true; g.textContent='Deleting…';
     try{ await Data.deleteCode(id); }catch(e){ g.disabled=false; g.textContent='Delete It'; toast(e.message||'Not deleted. Try again.'); return; }
     closePanel(); await refresh(); render();
-    toast(LIVE?(Site.routes.ok?'Deleted '+id+'. Scans show the no-longer-active page within about a minute.':'Deleted '+id+', but the scan list didn’t update. Use Try Again at the top.'):'Deleted '+id+'.'); });
+    toast(LIVE?liveSaid('Deleted '+id+'. Scans show the no-longer-active page within about a minute.','Deleted '+id+', but the scan list didn’t update. Use Try Again at the top.'):'Deleted '+id+'.'); });
   const offgo=$('#c-offgo'); if(offgo) offgo.addEventListener('click',async()=>{ const why=$('#c-reason').value.trim();
     offgo.disabled=true;
     try{ await Data.updateCode(id,{off:true,offReason:why},[{at:Date.now(),by:S.user.name,what:'Turned the code off'+(why?': '+why:'')}]); }catch(e){ offgo.disabled=false; toast(e.message||'Not turned off. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?(Site.routes.ok?'Turned off. Scans show the no-longer-active page within about a minute.':'Turned off and saved, but the scan list didn’t update. Use Try Again at the top.'):'Turned off. Scans now show the no-longer-active page.'); });
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Turned off. Scans show the no-longer-active page within about a minute.','Turned off and saved, but the scan list didn’t update. Use Try Again at the top.'):'Turned off. Scans now show the no-longer-active page.'); });
   const on=$('#c-on'); if(on) on.addEventListener('click',async()=>{ on.disabled=true;
     try{ await Data.updateCode(id,{off:false,offReason:''},[{at:Date.now(),by:S.user.name,what:'Turned the code back on'}]); }catch(e){ on.disabled=false; toast(e.message||'Not turned back on. Try again.'); return; }
     S.justMade=null; await refresh(); renderPanel();
-    const s=statusOf(codeById(id)); toast(s==='expired'?'Turned on, but its end date has passed. Extend the end date to make it work again.':'Turned back on.'); });
+    const s=statusOf(codeById(id)); if(LIVE&&Site.queuedNow){ toast(liveSaid('','')); return; } toast(s==='expired'?'Turned on, but its end date has passed. Extend the end date to make it work again.':'Turned back on.'); });
   $('#c-savego').addEventListener('click',async()=>{
     const d={}; $$('[data-k]',body).forEach(el=>{ d[el.getAttribute('data-k')]=el.value.trim(); });
     const probe=Object.assign({},c,d), errs=validate(probe,body);
@@ -1314,7 +1398,7 @@ function wireCode(id){
     const sg=$('#c-savego'); sg.disabled=true;
     /* only the fields changed in the panel are sent, laid over the newest copy (November 5, 2026) */
     try{ await Data.updateCode(id,patch,entries,{base:c,line}); }catch(e){ sg.disabled=false; toast(e.message||'Not saved. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?(Site.routes.ok?'Saved. Scans follow the change within about a minute.':'Saved, but the scan list didn’t update. Use Try Again at the top.'):'Saved.');
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Saved. Scans follow the change within about a minute.','Saved, but the scan list didn’t update. Use Try Again at the top.'):'Saved.');
   });
 }
 
@@ -1364,6 +1448,8 @@ $('#view').addEventListener('click',e=>{
 $$('.hq nav button[data-hq]').forEach(b=>b.addEventListener('click',()=>go(b.getAttribute('data-hq'))));
 async function publish(kind){
   if(kind!=='routes') return;
+  /* CN-117: while a save waits out GitHub's hourly limit, the scan list goes right after it */
+  if(Site.queue.length||Limit.on()){ Site.routesDue=true; toast('The scan list updates by itself'+(Limit.on()?' at about '+fmtT(Limit.until):' once the waiting changes save')+' (GitHub’s hourly limit was reached).'); return; }
   render();
   /* the scan list is written from the newest records, never from a copy this page has held
      for a while: that could switch a code someone just turned off back on (November 5, 2026) */
@@ -1400,18 +1486,56 @@ async function startApp(u){
   document.body.classList.remove('bare'); $('#rail').hidden=false; $('#rail-scrim').hidden=false; $('#app').hidden=false;
   document.body.classList.toggle('viewonly',!S.canEdit);
   $('#view').innerHTML='<div class="note info"><b>Loading the codes…</b></div>';
-  try{ if(LIVE) await Site.load(); await refresh(); }catch(e){ $('#view').innerHTML='<div class="note"><b>The codes didn’t load.</b> '+esc(e.message||'')+' Reload the page to try again.</div>'; return; }
+  try{ if(LIVE) await Site.load(); await refresh(); }catch(e){
+    if(e.code==='RATE_LIMITED'){ $('#view').innerHTML='<div class="note info"><b>The codes will load shortly.</b> GitHub’s hourly limit for MISMO’s save service was reached; this page tries again by itself at about '+esc(fmtT(Limit.until))+'.</div>';
+      setTimeout(()=>startApp(u),Math.max(0,Limit.until-Date.now())+1500); return; }
+    $('#view').innerHTML='<div class="note"><b>The codes didn’t load.</b> '+esc(e.message||'')+' Reload the page to try again.</div>'; return; }
   const h=(location.hash||'').replace('#',''); go(['overview','codes','new','scans','scanner'].includes(h)&&(h!=='new'||S.canEdit)?h:'overview');
   if(LIVE && Site.moved) toast('Moved '+plural(Site.moved,'code')+' into MISMO’s private storage.');
-  /* pick up colleagues' changes; never while something is being typed or edited */
-  if(LIVE) setInterval(async()=>{
-    if(document.hidden) return;
-    const busy=(S.view==='new') || ($('#c-save')&&!$('#c-save').hidden) || document.activeElement&&document.activeElement.matches&&document.activeElement.matches('input,select,textarea');
-    /* While someone is typing, the screen is left alone, but the records are still re-read so an
-       open panel can say when someone else saved the same code (November 5, 2026). */
-    if(busy){ try{ if(await Site.reload()) S.behind=true; staleNotice(); }catch(e){} return; }
-    try{ if(await Site.reload()||S.behind){ await refresh(); render(); if($('#panel').classList.contains('on')) renderPanel(); } await Site.checkRoutes(); }catch(e){}
-  },60000);
+  if(LIVE) Poll.start();
+}
+/* Picking up colleagues' changes (CN-117: GitHub's hourly limit is shared by every MISMO app).
+   The codes file every 2 minutes (every 3 once nobody has touched the page for 10 minutes), the
+   scan-list check every 15. Nothing while the tab is hidden: one catch-up read when it shows again,
+   if a read came due meanwhile. Nothing while a rate-limit pause is on. Never redrawn while something
+   is being typed or edited; the records are still re-read so an open panel can say when someone else
+   saved the same code (November 5, 2026). */
+const Poll={
+  CODES:120e3, CODES_IDLE:180e3, ROUTES:15*60e3, IDLE:10*60e3,
+  lastCodes:0, lastRoutes:0, lastInput:Date.now(), started:false, running:false,
+  every(){ return Date.now()-this.lastInput>=this.IDLE?this.CODES_IDLE:this.CODES; },
+  start(){
+    if(this.started) return; this.started=true;
+    this.lastCodes=this.lastRoutes=Date.now();
+    ['pointerdown','keydown','wheel','touchstart'].forEach(ev=>window.addEventListener(ev,()=>{ this.lastInput=Date.now(); },{capture:true,passive:true}));
+    document.addEventListener('visibilitychange',()=>{ if(!document.hidden) this.tick(); });
+    setInterval(()=>this.tick(),15000);
+  },
+  async tick(){
+    if(!this.started || this.running) return;
+    this.running=true;
+    try{
+      if(Site.queue.length || Site.routesDue) await Site.flush();    /* a waiting save goes first */
+      if(document.hidden || Limit.on()) return;
+      const now=Date.now(), routesDue=now-this.lastRoutes>=this.ROUTES;
+      if(now-this.lastCodes < this.every() && !S.behind && !routesDue) return;
+      const busy=(S.view==='new') || ($('#c-save')&&!$('#c-save').hidden) || document.activeElement&&document.activeElement.matches&&document.activeElement.matches('input,select,textarea');
+      if(now-this.lastCodes >= this.every()){
+        this.lastCodes=now;
+        try{ if(await Site.reload()) S.behind=true; }catch(e){}
+      }
+      if(busy){ staleNotice(); return; }
+      if(S.behind){ await refresh(); render(); if($('#panel').classList.contains('on')) renderPanel(); }
+      if(routesDue){ this.lastRoutes=now; try{ await Site.checkRoutes(); }catch(e){} }
+    }catch(e){}
+    finally{ this.running=false; }
+  }
+};
+/* the message after a save on the live site (CN-117: a save that met GitHub's hourly limit is kept) */
+function liveSaid(ok,bad){
+  if(Site.queuedNow) return 'Kept on this page. It will save shortly; GitHub’s hourly limit was reached.';
+  if(Site.routesDue) return 'Saved. The scan list phones read updates shortly (GitHub’s hourly limit was reached).';
+  return Site.routes.ok?ok:bad;
 }
 /* an open panel says so when someone else saves (or deletes) the code it shows */
 function staleNotice(){

@@ -170,6 +170,114 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     await t.ctx.close();
   });
 
+  /* 6. CN-117: GitHub's hourly limit. The live editing path, signed in with a stand-in for the shared
+        sign-in and a stand-in for MISMO's save relay (nothing real is read or changed). The page's
+        clock is run forward to check the read timings, the hidden tab, and a forced 429. */
+  const RELAY = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/';
+  async function liveEditor() {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const p = await ctx.newPage(), errs = [];
+    p.on('pageerror', e => errs.push(e.message));
+    await p.clock.install();
+    const R = { docs: { LIVE01: { id: 'LIVE01', purpose: 'Booth Sign', forWhom: 'Events', by: 'T', placeType: 'Other', place: 'Booth', dest: 'https://dest.test/a',
+      start: '2020-01-01', end: '', notes: '', off: false, offReason: '', created: Date.parse('2026-11-01'), history: [] } },
+      routes: null, sha: 1, limited: false, calls: [] };
+    R.routes = { codes: { LIVE01: { d: 'https://dest.test/a', s: '2020-01-01' } } };
+    const session = `window.ResourcesSession={token:()=>'t',signIn:async()=>{},onChange(){},current:()=>({name:'Tester',email:'t@mismo.org'}),canEdit:()=>true,
+      requireAccess:async()=>{document.documentElement.removeAttribute('data-rs-gate');}};`;
+    await p.route('**/*', async r => {
+      const u = r.request().url(), m = r.request().method();
+      if (u.includes('/assets/session.js')) return r.fulfill({ contentType: 'application/javascript', body: session });
+      if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
+      if (u.startsWith(RELAY)) {
+        const what = u.slice(RELAY.length).split('?')[0];
+        R.calls.push(m + ' ' + what);
+        const json = (status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+        if (R.limited === 'github') return json(403, { error: 'GITHUB', message: 'API rate limit exceeded for user ID 326650000.' });
+        if (R.limited) return json(429, { error: 'RATE_LIMITED', message: 'API rate limit exceeded for user ID 326650000.' });
+        if (what === 'qr/data/codes' && m === 'GET') return json(200, { data: { docs: R.docs }, sha: 's' + R.sha });
+        if (what === 'qr/data/codes' && m === 'PUT') { const b = JSON.parse(r.request().postData());
+          if (b.sha !== 's' + R.sha) return json(409, { error: 'CONFLICT' }); R.docs = b.content.docs; R.sha++; return json(200, { sha: 's' + R.sha }); }
+        if (what === 'qr-routes/data/routes') return json(200, { data: R.routes });
+        if (what === 'qr-routes/commit') { R.routes = JSON.parse(JSON.parse(r.request().postData()).files[0].content); return json(200, {}); }
+        return json(404, { error: 'NOT_FOUND' });
+      }
+      if (u.startsWith('https://resources.mismo.org/qr/data/')) return r.fulfill({ status: 404, body: '' });
+      if (u.startsWith('https://resources.mismo.org/qr/')) return r.fulfill({ body: fs.readFileSync(path.join(ROOT, 'index.html')), contentType: 'text/html' });
+      return r.abort();
+    });
+    await p.goto('https://resources.mismo.org/qr/');
+    await p.waitForSelector('#view .hqrow, #view .hqcard', { timeout: 10000 }).catch(() => {});
+    await p.waitForTimeout(500);
+    /* run the page's clock forward in 15-second steps, letting each step's reads finish */
+    const ahead = async ms => { for (let t = 0; t < ms; t += 15000) { await p.clock.runFor(Math.min(15000, ms - t)); await p.waitForTimeout(60); } };
+    const count = re => R.calls.filter(c => re.test(c)).length;
+    const hide = async on => { await p.evaluate(on => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => on });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => on ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')); }, on); await p.waitForTimeout(150); };
+    return { p, ctx, errs, R, ahead, count, hide };
+  }
+  const CODES = /^GET qr\/data\/codes$/, ROUTES = /^GET qr-routes\/data\/routes$/;
+
+  await check('Reads (CN-117): the codes every 2 minutes (3 when idle), the scan list every 15, nothing in a hidden tab', async () => {
+    const t = await liveEditor();
+    expect(t.count(CODES) === 1, 'the codes should be read once on opening, got ' + t.count(CODES));
+    t.R.calls.length = 0;
+    await t.ahead(105000);
+    expect(t.count(CODES) === 0, 'no re-read of the codes before 2 minutes, got ' + t.count(CODES));
+    await t.ahead(30000);
+    expect(t.count(CODES) === 1, 'one re-read of the codes at 2 minutes, got ' + t.count(CODES));
+    await t.ahead(12 * 60000);
+    const busy = t.count(CODES);
+    expect(busy >= 4 && busy <= 6, 'every 2 minutes, then every 3 once idle, over 14 minutes: expected 4 to 6 reads, got ' + busy);
+    expect(t.count(ROUTES) === 0, 'the scan list should not be checked again before 15 minutes, got ' + t.count(ROUTES));
+    await t.ahead(60000);
+    expect(t.count(ROUTES) === 1, 'the scan list should be checked once by 15 minutes, got ' + t.count(ROUTES));
+    await t.hide(true); t.R.calls.length = 0;
+    await t.ahead(20 * 60000);
+    expect(t.R.calls.length === 0, 'a hidden tab should read nothing, got ' + t.R.calls.join(', '));
+    await t.hide(false); await t.p.waitForTimeout(300);
+    expect(t.count(CODES) === 1, 'one catch-up read when the tab shows again, got ' + t.count(CODES));
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('A forced 429 (CN-117): the change is kept, reads pause, and it saves after', async () => {
+    const t = await liveEditor(), p = t.p;
+    await p.click('nav button[data-hq="codes"]'); await p.waitForTimeout(300);
+    await p.click('#view .hqrow[data-open="LIVE01"]'); await p.waitForTimeout(300);
+    t.R.limited = true; t.R.calls.length = 0;
+    await p.click('#c-off'); await p.fill('#c-reason', 'Event is over'); await p.click('#c-offgo'); await p.waitForTimeout(400);
+    expect(t.R.calls.length === 1 && /^PUT/.test(t.R.calls[0]), 'one save attempt, then nothing: ' + t.R.calls.join(', '));
+    const shown = await p.evaluate(() => ({ toast: document.querySelector('.toast')?.textContent || document.body.innerText.match(/Kept on this page[^\n]*/)?.[0] || '',
+      line: (document.getElementById('rl-line') || {}).hidden === false ? document.getElementById('rl-line').textContent : '',
+      on: !!document.getElementById('c-on') }));
+    expect(shown.on, 'the change should stay on the page (the code shown as turned off)');
+    expect(/will save shortly/.test(shown.line), 'the quiet line should say it will save shortly, got "' + shown.line + '"');
+    expect(t.R.docs.LIVE01.off === false, 'nothing should be saved yet');
+    await t.ahead(4 * 60000);
+    expect(t.R.calls.length === 1, 'no relay calls during the 5-minute pause, got ' + t.R.calls.join(', '));
+    t.R.limited = false;
+    await t.ahead(90000); await p.waitForTimeout(300);
+    expect(t.R.docs.LIVE01.off === true && t.R.docs.LIVE01.offReason === 'Event is over', 'the kept change should be saved after the pause');
+    expect((t.R.docs.LIVE01.history || []).filter(h => /Turned the code off/.test(h.what)).length === 1, 'the history line should be saved exactly once');
+    expect(t.R.routes.codes.LIVE01.x === 1, 'the scan list phones read should follow the saved change');
+    expect(await p.evaluate(() => (document.getElementById('rl-line') || { hidden: true }).hidden), 'the quiet line should go once it is saved');
+    expect(await p.evaluate(() => !!document.getElementById('c-on')), 'the page should still show the change');
+    noErrors(t.errs); await t.ctx.close();
+  });
+
+  await check('GitHub\'s "rate limit exceeded" on a read (CN-117) also pauses reads for 5 minutes', async () => {
+    const t = await liveEditor();
+    t.R.limited = 'github'; t.R.calls.length = 0;
+    await t.ahead(135000);
+    expect(t.count(CODES) === 1, 'the 2-minute read should meet the limit once, got ' + t.count(CODES));
+    await t.ahead(4 * 60000);
+    expect(t.count(CODES) === 1, 'no reads during the pause, got ' + t.count(CODES));
+    t.R.limited = false;
+    await t.ahead(150000);
+    expect(t.count(CODES) === 2, 'reads start again after the pause, got ' + t.count(CODES));
+    noErrors(t.errs); await t.ctx.close();
+  });
+
   await browser.close();
   const bad = results.filter(r => !r.ok);
   console.log('\n' + (results.length - bad.length) + ' of ' + results.length + ' checks passed.');
