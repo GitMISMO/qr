@@ -351,6 +351,43 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     noErrors(u.errs); await u.ctx.close();
   });
 
+  /* CN-180: the daily health report for the Failure Watcher (tools/health-check.mjs), on made-up folders */
+  await check('Health report (CN-180): only what isn\'t fine, the same keys, since kept, nothing else sent', async () => {
+    const os = require('os');
+    const hc = await import(require('url').pathToFileURL(path.join(ROOT, 'tools', 'health-check.mjs')).href);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qr-health-')), qr = path.join(tmp, 'qr'), data = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(qr, 'data'), { recursive: true }); fs.mkdirSync(path.join(data, 'data'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'index.html'), path.join(qr, 'index.html'));
+    const now = Date.parse('2026-12-05T15:00:00Z'), old = now - 60 * 864e5;
+    const docs = { AAA111: { id: 'AAA111', dest: 'https://www.mismo.org/', start: '2026-09-01', created: old },
+                   BBB222: { id: 'BBB222', dest: 'https://www.mismo.org/x', end: '2026-10-01', created: old } };
+    const w = (f, j) => fs.writeFileSync(f, typeof j === 'string' ? j : JSON.stringify(j));
+    w(path.join(data, 'data', 'codes.json'), { docs });
+    w(path.join(qr, 'data', 'routes.json'), hc.routesFrom(docs));
+    w(path.join(data, 'data', 'scans-2026-12.json'), { list: [{ code: 'AAA111', at: '2026-12-02T15:54:02Z' }] });
+    let r = hc.report({ qr, data, now });
+    expect(r.system === 'QR Codes' && r.checkedAt === new Date(now).toISOString() && Array.isArray(r.problems) && !r.problems.length,
+      'all fine should be an empty list, got ' + JSON.stringify(r));
+    expect(JSON.stringify(JSON.parse(fs.readFileSync(path.join(data, 'data', 'health-report.json'), 'utf8'))) === JSON.stringify(r), 'the report file is written');
+    /* the scan list behind, a month that can't be read, and the scan log quiet */
+    w(path.join(qr, 'data', 'routes.json'), { codes: { AAA111: { d: 'https://old.example/' } } });
+    w(path.join(data, 'data', 'scans-2026-12.json'), '{ not json');
+    r = hc.report({ qr, data, now });
+    const keys = r.problems.map(p => p.key).sort().join(',');
+    expect(keys === 'routes,scans', 'expected routes and scans, got ' + keys);
+    expect(r.problems.every(p => /^(red|amber)$/.test(p.level) && p.note && p.name && p.since === new Date(now).toISOString()), 'each problem has a level, name, note and since');
+    w(path.join(data, 'data', 'scans-2026-12.json'), { list: [] });
+    w(path.join(data, 'data', 'scans-2026-10.json'), { list: [{ code: 'AAA111', at: '2026-10-01T15:00:00Z' }] });
+    r = hc.report({ qr, data, now: now + 864e5 });
+    const q = r.problems.find(p => p.key === 'scanlog'), ro = r.problems.find(p => p.key === 'routes');
+    expect(q && q.level === 'red' && /No QR scan recorded since Oct 1, 2026/.test(q.note) && /1 code has/.test(q.note), 'a quiet scan log is red, got ' + JSON.stringify(q));
+    expect(ro && ro.since === new Date(now).toISOString(), 'the same problem keeps its first since');
+    expect(!r.problems.some(p => p.key === 'scans'), 'a month that reads again clears');
+    const src = fs.readFileSync(path.join(ROOT, 'tools', 'health-check.mjs'), 'utf8');
+    expect(!/fetch\(|sendMail|issues|nodemailer|smtp/i.test(src.replace(/^\s*\/\/.*$/gm, '')), 'the check must not send email, open issues or call anything');
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
   await browser.close();
   const bad = results.filter(r => !r.ok);
   console.log('\n' + (results.length - bad.length) + ' of ' + results.length + ' checks passed.');

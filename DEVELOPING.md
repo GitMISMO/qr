@@ -15,7 +15,7 @@
 scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
 phone-sized screen, below), and the browser's
 Back button (below), the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay), and
-System Health (CN-120, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
+System Health (CN-120, below), and the daily health report (CN-180, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
 
 ## The browser's Back button (CN-033)
 
@@ -80,3 +80,20 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
   (`relayMessage` is calm; `relayDetail` is the technical version for System Health).
 - A scan list that didn't update is retried by itself every 2 minutes while an editor has the page open (`Poll`),
   and Jonna has Try Again on its System Health line. Lines live in the open page only: they are what this browser saw.
+
+## The daily health report for the Failure Watcher (CN-180)
+
+- The Failure Watcher in GitMISMO/mismo-connections decides whether Jonna hears about a problem. This system never
+  emails her or opens an issue for her; it hands its findings over in **`data/health-report.json` in GitMISMO/QR-data**
+  (the README "Failure Watcher" format: `{ system, checkedAt, problems: [{ key, name, level, note, details, since }] }`).
+- **QR Codes Health Check** (`.github/workflows/health-check.yml` in **GitMISMO/QR-data**, daily about 5:20 AM Denver,
+  and Actions → Run workflow) checks out this repository (public, so no key) and runs `tools/health-check.mjs`, then
+  commits the report with QR-data's own `GITHUB_TOKEN`. The workflow lives in QR-data only so it can write there
+  without a MISMOGH key; its code is here.
+- It lists only what isn't fine, with keys that stay the same: `routes` (data/routes.json here behind QR-data
+  codes.json, skipped for 30 minutes after a save), `scans` (a scans-YYYY-MM.json that can't be read, amber),
+  `scanlog` (no scan for 30 days while a code over 30 days old is live, as `scanLogHealth`), `scanlog-url`
+  (CONFIG.scanLogUrl empty) and `codes` (codes.json can't be read). `since` is kept from the previous report.
+- What one open page sees (GitHub's hourly limit, a save relay answer, the old-codes move) stays on the page's System
+  Health only, which is unchanged. If the job doesn't run for 36 hours the watcher treats that as a problem itself.
+- Run it here with `node tools/health-check.mjs <qr folder> <QR-data folder>`; `npm test` checks it on made-up files.
