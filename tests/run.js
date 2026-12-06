@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { chromium } = require('playwright');
-const { open, ROOT, backJs, CSP_WATCH } = require('./harness');
+const { open, ROOT, backJs, CSP_WATCH, installClock } = require('./harness');
 
 const results = [];
 const only = process.argv.slice(2);
@@ -126,6 +126,7 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     const p = await ctx.newPage(), errs = [];
     p.on('pageerror', e => errs.push(e.message));
     await p.addInitScript(CSP_WATCH);
+    if (process.env.QR_TEST_NOW) await installClock(p);
     /* every frame the page draws is sampled until it leaves: background, and anything else visible */
     const seen = [];
     await p.exposeFunction('__note', s => { seen.push(s); });
@@ -196,14 +197,14 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
         sign-in and a stand-in for MISMO's save relay (nothing real is read or changed). The page's
         clock is run forward to check the read timings, the hidden tab, and a forced 429. */
   const RELAY = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/';
-  async function liveEditor(who, created) {
+  async function liveEditor(who, created, notes) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const p = await ctx.newPage(), errs = [];
     p.on('pageerror', e => errs.push(e.message));
     await p.addInitScript(CSP_WATCH);
-    await p.clock.install();
+    await installClock(p);
     const R = { docs: { LIVE01: { id: 'LIVE01', purpose: 'Booth Sign', forWhom: 'Events', by: 'T', placeType: 'Other', place: 'Booth', dest: 'https://dest.test/a',
-      start: '2020-01-01', end: '', notes: '', off: false, offReason: '', created: created || Date.now() - 2 * 864e5, history: [] } },
+      start: '2020-01-01', end: '', notes: notes || '', off: false, offReason: '', created: created || Date.now() - 2 * 864e5, history: [] } },
       routes: null, sha: 1, limited: false, calls: [] };
     R.routes = { codes: { LIVE01: { d: 'https://dest.test/a', s: '2020-01-01' } } };
     const session = `window.ResourcesSession={token:()=>'t',signIn:async()=>{},onChange(){},current:()=>({name:'Tester',email:'${who || 't@mismo.org'}'}),canEdit:()=>true,
@@ -389,6 +390,21 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     noErrors(u.errs); await u.ctx.close();
   });
 
+  /* CN-281: a saved file over 70% of the save relay's 1 MB limit is a Problem on System Health */
+  await check('Storage watch (CN-281): a saved file over 70% of 1 MB is a System Health Problem naming it', async () => {
+    const t = await liveEditor('jcritchley@mismo.org', Date.now() - 2 * 864e5, 'x'.repeat(720000)), p = t.p;
+    await menu(p, 'health');
+    const row = await p.evaluate(() => { const r = document.querySelector('[data-health="storage"]'); return r ? r.innerText : ''; });
+    expect(/Problem/.test(row) && /qr-data data\/codes\.json is about 70\d KB/.test(row) && /1 MB/.test(row), 'a Problem line naming codes.json and its size, got: ' + row);
+    expect(!await p.evaluate(() => !!document.querySelector('.toast.on, .banner')), 'never a pop-up');
+    noErrors(t.errs); await t.ctx.close();
+    const u = await liveEditor('jcritchley@mismo.org');
+    await menu(u.p, 'health');
+    expect(!await u.p.evaluate(() => !!document.querySelector('[data-health="storage"]')), 'small files: no storage line');
+    expect(await u.p.evaluate(() => /Storage/.test(document.getElementById('view').innerText)), 'What It Watches lists Storage');
+    noErrors(u.errs); await u.ctx.close();
+  });
+
   /* CN-180: the daily health report for the Failure Watcher (tools/health-check.mjs), on made-up folders */
   await check('Health report (CN-180): only what isn\'t fine, the same keys, since kept, nothing else sent', async () => {
     const os = require('os');
@@ -421,6 +437,16 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     expect(q && q.level === 'red' && /No QR scan recorded since Oct 1, 2026/.test(q.note) && /1 code has/.test(q.note), 'a quiet scan log is red, got ' + JSON.stringify(q));
     expect(ro && ro.since === new Date(now).toISOString(), 'the same problem keeps its first since');
     expect(!r.problems.some(p => p.key === 'scans'), 'a month that reads again clears');
+    /* CN-281: a file over 70% of 1 MB is a red 'storage' problem naming it and its size, and fails the run */
+    w(path.join(data, 'data', 'scans-2026-10.json'), { list: [{ code: 'AAA111', at: '2026-10-01T15:00:00Z', pad: 'x'.repeat(hc.STORAGE_LIMIT) }] });
+    r = hc.report({ qr, data, now: now + 864e5 });
+    const st = r.problems.find(p => p.key === 'storage');
+    expect(hc.STORAGE_LIMIT === 716800 && st && st.level === 'red' && /GitMISMO\/QR-data data\/scans-2026-10\.json is 70\d KB \([\d,]+ bytes\)/.test(st.note), 'a red storage problem naming the file and size, got ' + JSON.stringify(st));
+    const run = require('child_process').spawnSync(process.execPath, [path.join(ROOT, 'tools', 'health-check.mjs'), qr, data, new Date(now + 864e5).toISOString()], { encoding: 'utf8' });
+    expect(run.status === 1 && /Storage: .*scans-2026-10\.json/.test(run.stderr), 'the run should fail with a plain message naming the file, got ' + run.status + ' ' + run.stderr);
+    expect(JSON.parse(fs.readFileSync(path.join(data, 'data', 'health-report.json'), 'utf8')).problems.some(p => p.key === 'storage'), 'the report is still written when it fails');
+    w(path.join(data, 'data', 'scans-2026-10.json'), { list: [] });
+    expect(!hc.report({ qr, data, now: now + 864e5 }).problems.some(p => p.key === 'storage'), 'a file back under the limit clears');
     const src = fs.readFileSync(path.join(ROOT, 'tools', 'health-check.mjs'), 'utf8');
     expect(!/fetch\(|sendMail|issues|nodemailer|smtp/i.test(src.replace(/^\s*\/\/.*$/gm, '')), 'the check must not send email, open issues or call anything');
     fs.rmSync(tmp, { recursive: true, force: true });

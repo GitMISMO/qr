@@ -7,6 +7,22 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 
+/* CN-281 date-proof tests: QR_TEST_NOW (any date Date.parse reads) sets the clock for the whole run, in
+   Node (Date.now() and new Date()) and in every page opened (clock installed at that time, still
+   ticking). tests/dates.js runs the checks with it at a month's last day and at Dec 31. */
+const TEST_NOW = process.env.QR_TEST_NOW ? Date.parse(process.env.QR_TEST_NOW) : NaN;
+if (process.env.QR_TEST_NOW && !isFinite(TEST_NOW)) throw new Error('QR_TEST_NOW is not a date: ' + process.env.QR_TEST_NOW);
+if (isFinite(TEST_NOW) && !global.__QR_CLOCK) {
+  const Real = Date, off = TEST_NOW - Real.now();
+  global.Date = class extends Real {
+    constructor(...a) { if (a.length) super(...a); else super(Real.now() + off); }
+    static now() { return Real.now() + off; }
+  };
+  global.__QR_CLOCK = true;
+}
+/* every test page's clock: fake timers (so a check can run time forward), starting at QR_TEST_NOW or now */
+const installClock = page => page.clock.install(isFinite(TEST_NOW) ? { time: Date.now() } : undefined);
+
 /* CN-238: anything the page safety list (Content-Security-Policy) blocks becomes a page error, so a
    check fails if the list stops something the page needs. */
 const CSP_WATCH = () => document.addEventListener('securitypolicyviolation', e => {
@@ -20,6 +36,7 @@ async function open(opts = {}) {
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
   await page.addInitScript(CSP_WATCH);
+  if (isFinite(TEST_NOW)) await installClock(page);
   await page.route('**/*', async r => {
     const u = r.request().url();
     if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
@@ -44,4 +61,4 @@ async function backJs() {
   return BACK;
 }
 
-module.exports = { open, ROOT, backJs, CSP_WATCH };
+module.exports = { open, ROOT, backJs, CSP_WATCH, installClock };

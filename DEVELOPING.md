@@ -16,7 +16,7 @@
 scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
 phone-sized screen, below), and the browser's
 Back button (below), the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay), and
-System Health (CN-120, below), and the daily health report (CN-180, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`), and they decide what goes live (CN-238, below).
+System Health (CN-120, below), the daily health report (CN-180, below) and the storage watch (CN-281, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`), and they decide what goes live (CN-238, below).
 
 ## Publish only after the checks pass (CN-238)
 
@@ -91,7 +91,9 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
 - **A save that meets it** is kept (`Site.hold`): shown on the page at once, with a quiet line at the bottom ("kept here
   and will save shortly"), and sent by `Site.flush()` when the pause ends, onto the newest records, followed by the scan
   list. It is never taken back. Closing the tab while one waits asks first.
-- This system has no GitHub jobs that use a MISMOGH key (`checks.yml` uses none; the scan log is a Power Automate flow).
+- This system has no GitHub jobs that use a personal key (CN-281 checked Dec 6, 2026): `checks.yml` here and
+  `health-check.yml` in QR-data each use only their own repository's built-in `GITHUB_TOKEN`, with the least
+  permissions they need; the scan log is a Power Automate flow. Keep it that way.
 - `npm test` checks all of this with the page's clock run forward.
 
 ## Background problems go on System Health, never a pop-up (CN-120)
@@ -127,3 +129,23 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
 - What one open page sees (GitHub's hourly limit, a save relay answer, the old-codes move) stays on the page's System
   Health only, which is unchanged. If the job doesn't run for 36 hours the watcher treats that as a problem itself.
 - Run it here with `node tools/health-check.mjs <qr folder> <QR-data folder>`; `npm test` checks it on made-up files.
+
+## Storage watch (CN-281)
+
+- Every file this system saves is watched against 70% of the save relay's 1 MB limit (716,800 bytes): QR-data
+  `data/codes.json`, the monthly `data/scans-YYYY-MM.json` and `data/health-report.json`, and `data/routes.json` here.
+- The daily **QR Codes Health Check** measures them all; one over the limit is a red `storage` problem in the health
+  report naming the file and its size, and the run fails with the same plain message (after the report is saved), so
+  the Failure Watcher picks it up. Never a banner, and never an email from this system.
+- The page measures the files it reads and saves (codes, scan counts, scan list); one over the limit is a Problem on
+  System Health (Jonna only), and What It Watches has a Storage line.
+- Scan counts already roll into one file a month (old months are kept; the page reads back to the oldest code's
+  month). `codes.json` holds the codes themselves, not a log; if it ever nears the limit, split it, never delete.
+
+## Date-proof checks (CN-281)
+
+- No check may assume today's date, month or year, or which month is open: fixed sample dates go with a fixed clock
+  (the health report check), and everything else is built from the test's own clock.
+- `npm run test:dates` (`tests/dates.js`) runs every check again with the clock at the last day of this month, at
+  Dec 31 and at the end of next February, 11:30 PM (`QR_TEST_NOW`, set in Node and in every test page by
+  `tests/harness.js`). Run it after changing anything with dates. It is not in GitHub Actions, to save minutes.

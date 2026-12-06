@@ -6,6 +6,7 @@
 // <QR-data>/data/health-report.json in the README "Failure Watcher" format, listing only what
 // isn't fine. It runs the System Health checks that don't depend on one browser (the scan list
 // phones read, scan counts that can't be read, the scan log going quiet, the scan log address).
+// A saved file over 70% of the save relay's 1 MB limit is a 'storage' problem and also fails the run (CN-281).
 // What one open page sees (GitHub's hourly limit, a save relay answer, the old-codes move) stays
 // on the page's System Health only. It never emails anyone or opens an issue.
 import fs from 'node:fs';
@@ -14,6 +15,9 @@ import { execFileSync } from 'node:child_process';
 
 const DAY = 864e5;
 const SYSTEM = 'QR Codes';
+// CN-281 storage watch: 70% of the save relay's 1 MB limit
+export const STORAGE_LIMIT = 716800;
+const kb = n => Math.round(n / 1024).toLocaleString('en-US') + ' KB (' + n.toLocaleString('en-US') + ' bytes)';
 
 const readJson = f => JSON.parse(fs.readFileSync(f, 'utf8'));
 const sortKeys = o => (o && typeof o === 'object' && !Array.isArray(o))
@@ -38,10 +42,28 @@ function lastCommit(repo, file) {
   catch { return 0; }
 }
 
+// every file this system saves: QR-data data/*.json (codes, monthly scan counts, this report)
+// and the scan list in GitMISMO/qr. Returns the ones over STORAGE_LIMIT, biggest first.
+export function storage({ qr, data }) {
+  const files = [];
+  const dir = path.join(data, 'data');
+  try { fs.readdirSync(dir).filter(f => /\.json$/i.test(f)).forEach(f => files.push(['GitMISMO/QR-data data/' + f, path.join(dir, f)])); } catch (e) {}
+  files.push(['GitMISMO/qr data/routes.json', path.join(qr, 'data', 'routes.json')]);
+  return files.map(([name, f]) => { try { return { name, bytes: fs.statSync(f).size }; } catch (e) { return null; } })
+    .filter(x => x && x.bytes > STORAGE_LIMIT).sort((a, b) => b.bytes - a.bytes);
+}
+
 export function check({ qr, data, now = Date.now() }) {
   const problems = [];
   const add = (key, name, level, note, details) => problems.push({ key, name, level, note, details });
   const day = denverDay(now);
+
+  // storage watch (CN-281): a saved file near the save relay's 1 MB limit stops saving when it reaches it
+  const big = storage({ qr, data });
+  if (big.length)
+    add('storage', 'Storage', 'red',
+      big.map(b => b.name + ' is ' + kb(b.bytes)).join('; ') + ', over 70% of the save relay’s 1 MB limit. Saving it stops at 1 MB.',
+      'Split the file, or move older entries into a file of their own (scan counts are already one file a month), before it reaches 1 MB.');
 
   // the scan log address (CONFIG.scanLogUrl in index.html)
   const html = fs.readFileSync(path.join(qr, 'index.html'), 'utf8');
@@ -116,4 +138,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (!qr || !data) { console.error('usage: node tools/health-check.mjs <qr folder> <QR-data folder> [now ISO]'); process.exit(2); }
   const rep = report({ qr, data, now: when ? Date.parse(when) : Date.now() });
   console.log(rep.problems.length ? rep.problems.map(p => p.level.toUpperCase() + '  ' + p.name + ': ' + p.note).join('\n') : 'All fine: no problems to report.');
+  // a file near the 1 MB limit also fails the run (after the report is written), so the Failure Watcher sees it either way
+  const st = rep.problems.find(p => p.key === 'storage');
+  if (st) { console.error('::error::Storage: ' + st.note); process.exitCode = 1; }
 }

@@ -642,6 +642,19 @@ const Health={
     if(S.view==='health' && S.user && !$('#app').hidden) render();
   }
 };
+/* CN-281 storage watch: each saved file this page reads or writes is measured; one over 70% of the save
+   relay's 1 MB limit (716,800 bytes) is a Problem on System Health. Saving it stops at 1 MB. */
+const STORAGE_LIMIT=716800;
+const Storage={
+  sizes:{},
+  note(file,body){ if(body==null) return; const text=typeof body==='string'?body:JSON.stringify(body,null,2)+'\n';
+    this.sizes[file]=new TextEncoder().encode(text).length; this.paint(); },
+  over(){ return Object.keys(this.sizes).filter(f=>this.sizes[f]>STORAGE_LIMIT).sort((a,b)=>this.sizes[b]-this.sizes[a]); },
+  paint(){ const o=this.over();
+    if(!o.length) return Health.clear('storage');
+    Health.set('storage','problem',o.map(f=>f+' is about '+Math.round(this.sizes[f]/1024).toLocaleString('en-US')+' KB').join('; ')+', over 70% of the save relay’s 1 MB limit. Saving it stops at 1 MB.',
+      'Split the file, or move older entries into a file of their own (scan counts are already one file a month), before it reaches 1 MB. The daily QR Codes Health Check fails for it too, so the Failure Watcher has it.'); }
+};
 function isJonna(){ return !!(S.user && String(S.user.email||'').toLowerCase()===JONNA); }
 
 const PLACE_TYPES=['Printed Flyer or Handout','Banner or Poster','Name Badge','Presentation Slide','Email','Website','Social Media','Booth or Signage','Other'];
@@ -853,7 +866,7 @@ const Site={
   routes:{ok:true,msg:'',busy:false},
   async readCodes(){
     const b=await relayCall('GET',CONFIG.codesProject+'/data/codes');
-    const d=b&&b.data; this.sha=(b&&b.sha)||null;
+    const d=b&&b.data; this.sha=(b&&b.sha)||null; Storage.note('qr-data data/codes.json',d);
     return (d&&d.docs&&typeof d.docs==='object')?d.docs:{};
   },
   /* Save a change: apply it to the latest records, send it with the sha, and if someone
@@ -873,7 +886,7 @@ const Site={
       const next=clone(base); apply(next);
       try{
         const b=await relayCall('PUT',CONFIG.codesProject+'/data/codes',{content:{docs:next},sha:this.sha});
-        this.sha=(b&&b.sha)||this.sha; return next;
+        this.sha=(b&&b.sha)||this.sha; Storage.note('qr-data data/codes.json',{docs:next}); return next;
       }catch(e){
         last=e;
         if(e.status!==409) throw e;
@@ -929,7 +942,7 @@ const Site={
       for(let t=0;t<4;t++){
         try{
           await relayCall('POST',CONFIG.routesProject+'/commit',{files:[{path:'data/routes.json',content:text}],message:'Update the QR scan list'});
-          this.routesText=text; this.routes={ok:true,msg:'',busy:false}; routesHealth(); return true;
+          this.routesText=text; Storage.note('qr data/routes.json',text); this.routes={ok:true,msg:'',busy:false}; routesHealth(); return true;
         }catch(e){ if(e.status!==409 || t===3) throw e; await sleep(400*(t+1)); }
       }
     }catch(e){ if(e.code==='RATE_LIMITED'){ this.routes.busy=false; this.routesDue=true; return true; }
@@ -942,7 +955,7 @@ const Site={
     if(this.queue.length || this.routesDue || Limit.on()) return;
     let have=null, fromRepo=false;
     /* the copy in the repository itself: the website's copy lags a save by a minute or more */
-    try{ const b=await relayCall('GET',CONFIG.routesProject+'/data/routes'); have=(b&&b.data&&b.data.codes)||{}; fromRepo=true; }catch(e){}
+    try{ const b=await relayCall('GET',CONFIG.routesProject+'/data/routes'); have=(b&&b.data&&b.data.codes)||{}; fromRepo=true; Storage.note('qr data/routes.json',JSON.stringify(b&&b.data,null,1)+'\n'); }catch(e){}
     if(!fromRepo) try{
       const u=new URL('data/routes.json',scanBase()); u.searchParams.set('t',Date.now());
       const r=await fetch(u.href,{cache:'no-store'});
@@ -994,6 +1007,7 @@ const Site={
     if(bad.length) Health.set('scans','warning','Scan counts for '+bad.sort().join(', ')+' couldn’t be read (qr-data data/scans-YYYY-MM.json), so Scan Activity is missing them.',
       'Reload the page in a while. If it keeps happening, check the save relay’s access to qr-data.');
     else Health.clear('scans');
+    got.forEach((b,i)=>{ if(b&&b.data) Storage.note('qr-data data/scans-'+months[i]+'.json',b.data); });
     const out=[];
     got.forEach(b=>{ const L=b&&b.data&&Array.isArray(b.data.list)?b.data.list:[];
       L.forEach(s=>{ if(!s||!s.code) return; const at=typeof s.at==='number'?s.at:Date.parse(s.at); if(!isFinite(at)) return;
@@ -1504,6 +1518,7 @@ function vHealth(){
     ok('Scan List','data/routes.json in GitMISMO/qr, rewritten after each save (phones get it once the checks pass and it is published, a few minutes) and checked every 15 minutes'+(LIVE?(Site.routes.ok?': up to date.':': behind (see above).'):'.'))+
     ok('Scan Log','Each scan goes to the QR Scan Log flow, which writes qr-data data/scans-YYYY-MM.json. Newest scan: '+(last?esc(fmtDT(last)):'none yet')+'. A Problem shows if live codes get no scans for 30 days.')+
     ok('Page Safety List','This page may load code only from resources.mismo.org and send data only to MISMO’s save relay and the QR Scan Log flow (its Content-Security-Policy).')+
+    ok('Storage','Each saved file (codes.json, the monthly scan counts, the scan list) is measured when read or saved; one over 70% of the save relay’s 1 MB limit is a Problem here and fails the daily health check'+(LIVE&&Object.keys(Storage.sizes).length?'. Largest now: '+(f=>esc(f)+', about '+Math.round(Storage.sizes[f]/1024)+' KB')(Object.keys(Storage.sizes).sort((a,b)=>Storage.sizes[b]-Storage.sizes[a])[0]):'')+'.')+
     ok('Hourly Limit','GitHub’s hourly limit for the save relay'+(Limit.on()?': reads and saves paused until about '+esc(fmtT(Limit.until))+'.':': not reached.'))+
     '</div>'+foot();
 }
