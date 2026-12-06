@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- Page safety list (CN-238): the only places this page may load code from or send data to. Change it only with Help and DEVELOPING.md. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws https://default867e5d11bde4499fb45e61572f9f33.7c.environment.api.powerplatform.com; frame-src 'none'; object-src 'none'; worker-src 'self' blob:; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <title>QR Code Manager</title>
@@ -951,9 +953,9 @@ const Site={
       this.routesText=JSON.stringify(this.routesFrom(this.codes),null,1)+'\n';
       this.routes={ok:true,msg:'',busy:false}; routesHealth(); return; }
     if(fromRepo) this.lastRoutesAt=0;
-    /* GitHub takes about a minute to put a new file on the website, so a save made in the last
-       two minutes is not treated as missing */
-    if(this.lastRoutesAt && Date.now()-this.lastRoutesAt<120000) return;
+    /* A new file reaches the website only after the checks pass and it is published (CN-238, a few
+       minutes), so a save made in the last ten minutes is not treated as missing */
+    if(this.lastRoutesAt && Date.now()-this.lastRoutesAt<600000) return;
     if(S.canEdit){ const ok=await this.publishRoutes(); if(ok) this.lastRoutesAt=Date.now(); }
     else { this.routes={ok:false,msg:'It is behind the saved codes; this account can’t update it.',busy:false}; routesHealth(); }
   },
@@ -1369,7 +1371,7 @@ function codePanel(id){
   const ro=(label,val)=>'<div class="f"><span class="lab">'+label+'</span><span class="v">'+esc(val)+'</span></div>';
   const last=sc[0];
   const recent=sc.slice(0,12).map(x=>'<tr><td class="nw">'+esc(fmtDT(x.at))+'</td><td class="nw">'+esc(x.device)+'</td><td class="nw">'+esc(x.region)+'</td><td class="nw">'+(x.outcome==='sent'?'Sent to link':x.outcome==='early'?'Not started page':'No longer active page')+'</td></tr>').join('');
-  return (S.justMade===id?(LIVE?'<div class="note ok"><b>Your code is made and saved.</b> Scanning it works within about a minute. Download it below and place it.</div>':'<div class="note ok"><b>Your code is ready.</b> Download it below and place it. Every scan will show up here.</div>'):'')+
+  return (S.justMade===id?(LIVE?'<div class="note ok"><b>Your code is made and saved.</b> Scanning it works within a few minutes. Download it below and place it.</div>':'<div class="note ok"><b>Your code is ready.</b> Download it below and place it. Every scan will show up here.</div>'):'')+
   '<div class="codehead"><div class="qrbox">'+qrSvg(url)+'<span class="cid">'+esc(id)+'</span>'+(PREVIEW?'<span class="sample">Sample · Not Live</span>':'')+'</div>'+
   '<div style="min-width:0;display:flex;flex-direction:column;gap:12px">'+
     '<div class="tstate '+s+'">'+chip(s)+'<span class="sd">'+sd+'</span></div>'+
@@ -1428,11 +1430,11 @@ function wireCode(id){
   $('#c-delgo').addEventListener('click',async()=>{ const g=$('#c-delgo'); g.disabled=true; g.textContent='Deleting…';
     try{ await Data.deleteCode(id); }catch(e){ g.disabled=false; g.textContent='Delete It'; toast(e.message||'Not deleted. Try again.'); return; }
     closePanel(); await refresh(); render();
-    toast(LIVE?liveSaid('Deleted '+id+'. Scans show the no-longer-active page within about a minute.','Deleted '+id+'. Scans show the no-longer-active page within a few minutes.'):'Deleted '+id+'.'); });
+    toast(LIVE?liveSaid('Deleted '+id+'. Scans show the no-longer-active page within a few minutes.','Deleted '+id+'. Scans show the no-longer-active page within a few minutes.'):'Deleted '+id+'.'); });
   const offgo=$('#c-offgo'); if(offgo) offgo.addEventListener('click',async()=>{ const why=$('#c-reason').value.trim();
     offgo.disabled=true;
     try{ await Data.updateCode(id,{off:true,offReason:why},[{at:Date.now(),by:S.user.name,what:'Turned the code off'+(why?': '+why:'')}]); }catch(e){ offgo.disabled=false; toast(e.message||'Not turned off. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Turned off. Scans show the no-longer-active page within about a minute.','Turned off and saved. Scans show the no-longer-active page within a few minutes.'):'Turned off. Scans now show the no-longer-active page.'); });
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Turned off. Scans show the no-longer-active page within a few minutes.','Turned off and saved. Scans show the no-longer-active page within a few minutes.'):'Turned off. Scans now show the no-longer-active page.'); });
   const on=$('#c-on'); if(on) on.addEventListener('click',async()=>{ on.disabled=true;
     try{ await Data.updateCode(id,{off:false,offReason:''},[{at:Date.now(),by:S.user.name,what:'Turned the code back on'}]); }catch(e){ on.disabled=false; toast(e.message||'Not turned back on. Try again.'); return; }
     S.justMade=null; await refresh(); renderPanel();
@@ -1449,7 +1451,7 @@ function wireCode(id){
     const sg=$('#c-savego'); sg.disabled=true;
     /* only the fields changed in the panel are sent, laid over the newest copy (November 5, 2026) */
     try{ await Data.updateCode(id,patch,entries,{base:c,line}); }catch(e){ sg.disabled=false; toast(e.message||'Not saved. Try again.'); return; }
-    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Saved. Scans follow the change within about a minute.','Saved. Scans follow the change within a few minutes.'):'Saved.');
+    S.justMade=null; await refresh(); renderPanel(); toast(LIVE?liveSaid('Saved. Scans follow the change within a few minutes.','Saved. Scans follow the change within a few minutes.'):'Saved.');
   });
 }
 
@@ -1499,8 +1501,9 @@ function vHealth(){
     '<div class="hqrows">'+(L.length?L.map(row).join(''):'<div class="empty">No problems or warnings since this page opened.</div>')+'</div>'+
     '<h2 style="font-size:15px;margin:26px 0 10px">What It Watches</h2><div class="hqrows">'+
     ok('Saving','Codes are read from and saved to qr-data data/codes.json through MISMO’s save relay'+(LIVE?'':' (Preview Mode: in this browser only)')+'.')+
-    ok('Scan List','data/routes.json in GitMISMO/qr, rewritten after each save and checked every 15 minutes'+(LIVE?(Site.routes.ok?': up to date.':': behind (see above).'):'.'))+
+    ok('Scan List','data/routes.json in GitMISMO/qr, rewritten after each save (phones get it once the checks pass and it is published, a few minutes) and checked every 15 minutes'+(LIVE?(Site.routes.ok?': up to date.':': behind (see above).'):'.'))+
     ok('Scan Log','Each scan goes to the QR Scan Log flow, which writes qr-data data/scans-YYYY-MM.json. Newest scan: '+(last?esc(fmtDT(last)):'none yet')+'. A Problem shows if live codes get no scans for 30 days.')+
+    ok('Page Safety List','This page may load code only from resources.mismo.org and send data only to MISMO’s save relay and the QR Scan Log flow (its Content-Security-Policy).')+
     ok('Hourly Limit','GitHub’s hourly limit for the save relay'+(Limit.on()?': reads and saves paused until about '+esc(fmtT(Limit.until))+'.':': not reached.'))+
     '</div>'+foot();
 }
@@ -1542,7 +1545,7 @@ async function publish(kind){
      for a while: that could switch a code someone just turned off back on (November 5, 2026) */
   try{ if(await Site.reload()) S.behind=true; }catch(e){ toast('Still didn’t update: '+(e.message||'try again in a moment')+'.'); return; }
   const ok=await Site.publishRoutes(true); if(ok) Site.lastRoutesAt=Date.now();
-  render(); toast(ok?'The scan list is up to date. Phones follow it within about a minute.':'Still didn’t update: '+(Site.routes.msg||'try again in a moment')+'.');
+  render(); toast(ok?'The scan list is up to date. Phones follow it within a few minutes.':'Still didn’t update: '+(Site.routes.msg||'try again in a moment')+'.');
 }
 /* Scan counts come from the "QR Scans" workbook the Power Automate scan log fills.
    Download it as a CSV and load it here; it stays in this browser until replaced. */

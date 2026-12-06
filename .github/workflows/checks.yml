@@ -1,5 +1,10 @@
-# The QR Code Manager checks (tests/run.js) on every push and pull request.
-name: QR Checks
+# The QR Code Manager checks (tests/run.js) on every push and pull request, and the only way the page goes live
+# (CN-238) once Settings > Pages > Source is "GitHub Actions": resources.mismo.org/qr/ is then published only from main
+# and only after every check passed. A change that fails a check is not published; the page stays as it was until a
+# change passes. This includes the scan list (data/routes.json) the save relay commits after each save.
+# While the source is still "Deploy from a branch", GitHub publishes main by itself and the jobs below only check
+# (pages-source says so in the run); they take over as soon as the setting is switched, with no change here.
+name: QR Checks and Publish
 on:
   push:
     branches: [main]
@@ -7,6 +12,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# One run at a time per branch, in order: an older save can never be published over a newer one (a waiting run is
+# replaced by the newest, which holds every save).
+concurrency:
+  group: qr-checks-publish-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -19,3 +29,60 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+
+  # Which way Pages publishes: "workflow" (these jobs publish, after the checks) or "legacy" (GitHub publishes main by
+  # itself, so publishing here would fail). A failed read fails the run, so it is never skipped silently.
+  pages-source:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs:
+      type: ${{ steps.read.outputs.type }}
+    steps:
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          type=$(gh api repos/${{ github.repository }}/pages --jq .build_type)
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          if [ "$type" != "workflow" ]; then
+            echo "::warning::Pages still publishes main by itself (Settings > Pages > Source is not GitHub Actions), so a change goes live even if a check fails. Switch the source to GitHub Actions to turn on publish-after-checks (CN-238)."
+          fi
+
+  # Packaging and publishing are two jobs, as in GitHub's own Pages workflow and the Assessor Portal's: a re-run of a
+  # failed publish re-runs only the publish, with the one package already made.
+  package:
+    needs: [checks, pages-source]
+    if: ${{ needs.pages-source.outputs.type == 'workflow' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Package the page exactly as it is in the repository (as the old branch publishing did)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4

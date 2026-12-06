@@ -7,11 +7,19 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 
+/* CN-238: anything the page safety list (Content-Security-Policy) blocks becomes a page error, so a
+   check fails if the list stops something the page needs. */
+const CSP_WATCH = () => document.addEventListener('securitypolicyviolation', e => {
+  const what = 'Page safety list blocked ' + (e.blockedURI || 'an inline item') + ' (' + e.violatedDirective + ')';
+  setTimeout(() => { throw new Error(what); });
+});
+
 async function open(opts = {}) {
   const browser = opts.browser || await chromium.launch();
   const page = await browser.newPage({ viewport: { width: opts.w || 1440, height: opts.h || 900 } });
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
+  await page.addInitScript(CSP_WATCH);
   await page.route('**/*', async r => {
     const u = r.request().url();
     if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
@@ -36,4 +44,4 @@ async function backJs() {
   return BACK;
 }
 
-module.exports = { open, ROOT, backJs };
+module.exports = { open, ROOT, backJs, CSP_WATCH };

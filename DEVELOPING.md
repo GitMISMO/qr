@@ -1,7 +1,8 @@
 # Developing the QR Code Manager
 
-- The whole tool is `index.html`. It is live at resources.mismo.org/qr/ straight from `main`
-  (GitHub Pages), so **pushing to main is going live**. Run the checks first.
+- The whole tool is `index.html`. It is live at resources.mismo.org/qr/ from `main` (GitHub Pages), so **pushing to
+  main is going live**. Run the checks first. Once Pages' source is switched to GitHub Actions, it goes live only after
+  every check passes (CN-238, below).
 - Off resources.mismo.org (a local copy, the checks) it opens in **preview mode** with made-up
   codes kept in the browser, and never signs in or saves anything real.
 
@@ -15,7 +16,36 @@
 scripts parse, the page opens with no errors, a scan link (`?c=`) still works (a live code shows only navy on a
 phone-sized screen, below), and the browser's
 Back button (below), the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay), and
-System Health (CN-120, below), and the daily health report (CN-180, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`).
+System Health (CN-120, below), and the daily health report (CN-180, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`), and they decide what goes live (CN-238, below).
+
+## Publish only after the checks pass (CN-238)
+
+- **QR Checks and Publish** (`.github/workflows/checks.yml`) runs `npm test` on every push. With Pages' source set to
+  **GitHub Actions** (Settings → Pages → Source), it is the only way the page goes live: only on `main`, and only if
+  every check passed, it packages the repository as it is and publishes it to resources.mismo.org/qr/. A failing check
+  publishes nothing: the live page stays as it was, and the failed run reaches the Failure Watcher like any other.
+- **Still to switch (Dec 6, 2026):** the source is still "Deploy from a branch" (`main`), and the Change Notices key
+  can't change Pages settings, so GitHub still publishes `main` by itself. The `pages-source` job reads the setting on
+  each run and says so with a warning; `package` and `publish` run by themselves as soon as it is switched, with no
+  change to the workflow. Switching doesn't take the page down: the current copy stays up until the next run publishes.
+- That includes the scan list: the save relay's "Update the QR scan list" commits go through the same checks, so phones
+  follow a save in **a few minutes** (checks about a minute, then packaging and publishing). The page says "within a
+  few minutes", and the routes check gives a fresh save 10 minutes before calling the website's copy behind.
+- Runs on `main` go one at a time, in order, so an older save is never published over a newer one.
+- To publish again by hand (for example after a flaky check): Actions → QR Checks and Publish → Run workflow on `main`,
+  or `gh workflow run checks.yml -R GitMISMO/qr`. To roll back: revert the commit on `main`; the revert is checked and
+  published the same way.
+
+## The page safety list (CN-238)
+
+- The first thing in `<head>` is a Content-Security-Policy `<meta>`: code only from resources.mismo.org itself (plus
+  the page's own inline scripts), the font from Google Fonts, and data sent only to MISMO's save relay (`relayUrl`) and
+  the QR Scan Log flow (`scanLogUrl`). No frames, no plugins, no `<base>`, forms post only to this site. Navigating to a
+  code's destination is not limited by it.
+- `npm test` fails if the list is missing, is not first, or names anything else; every page the checks open also
+  fails on anything the list blocks, and one check proves a send or script from elsewhere is refused on the live path.
+- A new place the page needs (another relay, a new flow, a script from elsewhere) must be added to the list, to the
+  check in `tests/run.js` and to System Health's What It Watches line, in the same change.
 
 ## The browser's Back button (CN-033)
 
