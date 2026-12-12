@@ -452,6 +452,21 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  /* Accessibility (CN-484, qr-a11y): axe-core scans each page for labels, contrast and keyboard use, and fails on any problem */
+  const AXE = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
+  const axeScan = async (p, what) => {
+    await p.evaluate(AXE);
+    const r = await p.evaluate(() => axe.run(document, { preload: false, runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } }));
+    expect(!r.violations.length, 'Accessibility problems on ' + what + ':\n' + r.violations.map(v => v.id + ' (' + v.impact + '): ' + v.help + ' [' + v.nodes.slice(0, 3).map(n => n.target.join(' ')).join(', ') + ']').join('\n'));
+  };
+  await check('Accessibility (CN-484): every menu page has no labels, contrast or keyboard problems', async () => {
+    const t = await open(opts()), p = t.page;
+    await axeScan(p, 'Overview');
+    const names = await p.evaluate(() => [...document.querySelectorAll('nav button[data-hq]')].filter(b => !b.hidden).map(b => b.dataset.hq));
+    for (const n of names.filter(n => n !== 'overview')) { await menu(p, n); await axeScan(p, n); }
+    noErrors(t.errs); await t.close();
+  });
+
   await browser.close();
   const bad = results.filter(r => !r.ok);
   console.log('\n' + (results.length - bad.length) + ' of ' + results.length + ' checks passed.');

@@ -18,6 +18,13 @@ phone-sized screen, below), and the browser's
 Back button (below), the read timings and a forced 429 (CN-117, below, through a stand-in sign-in and relay), and
 System Health (CN-120, below), the daily health report (CN-180, below) and the storage watch (CN-281, below). The same checks run in GitHub Actions on every push (`.github/workflows/checks.yml`), and they decide what goes live (CN-238, below).
 
+## The accessibility scan (CN-484)
+
+- `npm test` also runs axe-core (a dev dependency) on Overview and every left-menu page the signed-in user sees
+  (WCAG 2 A and AA: labels, contrast, keyboard use) and fails on any problem it finds, naming the rule and the element.
+- Keep new text colors at 4.5:1 or better on their background (`--ink-3`, `--warn` and `--good` were darkened for this).
+- `DATA-INVENTORY.md` lists the personal data this system holds (CN-484); update it if the data held changes.
+
 ## Publish only after the checks pass (CN-238)
 
 - **QR Checks and Publish** (`.github/workflows/checks.yml`) runs `npm test` on every push. With Pages' source set to
