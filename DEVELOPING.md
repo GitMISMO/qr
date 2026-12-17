@@ -137,6 +137,16 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
   Health only, which is unchanged. If the job doesn't run for 36 hours the watcher treats that as a problem itself.
 - Run it here with `node tools/health-check.mjs <qr folder> <QR-data folder>`; `npm test` checks it on made-up files.
 
+## Page errors go to the health report (CN-501)
+
+- A `<head>` script in `index.html` (next to `__QR_LIVE`) listens for `error` and `unhandledrejection` on the live page
+  only (never in Preview Mode or the checks) and POSTs `{ page, msg, src, line, col, ver }` to the save relay's
+  `/qr/errors` (relay request 35, MBA Relay Request 17): no sign-in, no personal data, one per kind per page load, at
+  most 5 a load. The relay keeps them in **GitMISMO/QR-data `health/errors.json`** (14 days) once `"pageErrors": true`
+  is on the `qr` project in the relay's projects.json; until then it answers NOT_FOUND and the page ignores it.
+- The daily QR Codes Health Check lists errors seen in the last 24 hours as an amber `pageErrors` problem in
+  `data/health-report.json`, so the Failure Watcher sees them.
+
 ## Storage watch (CN-281)
 
 - Every file this system saves is watched against 70% of the save relay's 1 MB limit (716,800 bytes): QR-data

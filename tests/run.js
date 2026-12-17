@@ -405,6 +405,29 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     noErrors(u.errs); await u.ctx.close();
   });
 
+  /* CN-501: an error on the live page is sent to the relay's /qr/errors once, with no personal data; preview mode sends nothing */
+  await check('Page errors (CN-501): a live-page error is posted once to the relay /qr/errors, none in preview', async () => {
+    for (const live of [true, false]) {
+      const p = await browser.newPage(); const posts = [];
+      p.on('pageerror', () => {});
+      await p.route('**/*', async r => {
+        const u = r.request().url();
+        if (u.includes('/qr/errors')) { posts.push(JSON.parse(r.request().postData() || '{}')); return r.fulfill({ status: 404, body: '{}', contentType: 'application/json' }); }
+        if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: '' });
+        if (u.startsWith('https://resources.mismo.org/qr/data/')) return r.fulfill({ status: 404, body: '' });
+        if (/^https?:\/\/(resources\.mismo\.org|qr\.test)\/qr\//.test(u)) return r.fulfill({ body: fs.readFileSync(path.join(ROOT, 'index.html')), contentType: 'text/html' });
+        return r.abort();
+      });
+      await p.goto((live ? 'https://resources.mismo.org' : 'http://qr.test') + '/qr/?c=ZZZ', { waitUntil: 'commit' });
+      await p.waitForTimeout(800);
+      await p.evaluate(() => { const f = () => { throw new Error('boom'); }; setTimeout(f); setTimeout(f); });
+      await p.waitForTimeout(800);
+      if (live) expect(posts.length === 1 && posts[0].msg.includes('boom') && Object.keys(posts[0]).sort().join() === 'col,line,msg,page,src,ver', 'one post expected, got ' + JSON.stringify(posts));
+      else expect(!posts.length, 'preview mode must send nothing');
+      await p.close();
+    }
+  });
+
   /* CN-180: the daily health report for the Failure Watcher (tools/health-check.mjs), on made-up folders */
   await check('Health report (CN-180): only what isn\'t fine, the same keys, since kept, nothing else sent', async () => {
     const os = require('os');
@@ -437,6 +460,16 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     expect(q && q.level === 'red' && /No QR scan recorded since Oct 1, 2026/.test(q.note) && /1 code has/.test(q.note), 'a quiet scan log is red, got ' + JSON.stringify(q));
     expect(ro && ro.since === new Date(now).toISOString(), 'the same problem keeps its first since');
     expect(!r.problems.some(p => p.key === 'scans'), 'a month that reads again clears');
+    /* CN-501: page errors the page reported (health/errors.json), last 24 hours only, amber */
+    fs.mkdirSync(path.join(data, 'health'), { recursive: true });
+    const iso = t => new Date(t).toISOString();
+    w(path.join(data, 'health', 'errors.json'), { errors: [{ sig: 'a', page: 'codes', msg: 'x is not defined', src: 'https://resources.mismo.org/qr/', line: 5, col: 1, ver: 'QR-2', first: iso(now - 7200e3), last: iso(now - 3600e3), count: 2 },
+      { sig: 'b', page: 'old', msg: 'ancient', last: iso(now - 3 * 864e5), count: 1 }] });
+    r = hc.report({ qr, data, now });
+    const pe = r.problems.find(p => p.key === 'pageErrors');
+    expect(pe && pe.level === 'amber' && /^1 error /.test(pe.note) && /x is not defined/.test(pe.details) && !/ancient/.test(pe.details), 'a recent page error is amber, an old one is not listed, got ' + JSON.stringify(pe));
+    fs.rmSync(path.join(data, 'health'), { recursive: true, force: true });
+    expect(!hc.report({ qr, data, now }).problems.some(p => p.key === 'pageErrors'), 'no errors file, no problem');
     /* CN-281: a file over 70% of 1 MB is a red 'storage' problem naming it and its size, and fails the run */
     w(path.join(data, 'data', 'scans-2026-10.json'), { list: [{ code: 'AAA111', at: '2026-10-01T15:00:00Z', pad: 'x'.repeat(hc.STORAGE_LIMIT) }] });
     r = hc.report({ qr, data, now: now + 864e5 });

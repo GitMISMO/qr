@@ -461,6 +461,21 @@ body.railmini .hq nav button .nbadge{position:absolute;top:3px;right:3px;min-wid
   if(scan){ var h=document.documentElement; h.setAttribute("data-scan",""); h.style.background="#06202f";
     document.write('<meta name="theme-color" content="#06202f">'); }
   window.__QR_LIVE=(location.hostname==="resources.mismo.org");
+  /* CN-501: an error on someone's screen goes to the save relay (POST /qr/errors), which keeps it in qr-data
+     health/errors.json; the daily health check lists it for the Failure Watcher. No sign-in, no personal data (the
+     page name, the message, the file and line, the build), once per kind per page load, only on the live page.
+     The relay ignores it (NOT_FOUND) until it is switched on for the project. */
+  if(window.__QR_LIVE){ var seenErr={};
+    var sendErr=function(msg,src,line,col){ try{
+      msg=String(msg||"").slice(0,300); if(!msg) return;
+      src=String(src||"").split(/[?#]/)[0].slice(0,200);
+      var k=msg+"|"+src+"|"+line+"|"+col; if(seenErr[k]||Object.keys(seenErr).length>=5) return; seenErr[k]=1;
+      fetch("https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/qr/errors",{method:"POST",keepalive:true,
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({page:scan?"scan":(location.hash||"#overview").slice(1,40),msg:msg,src:src,line:line|0,col:col|0,ver:"QR-2"})}).catch(function(){});
+    }catch(e){} };
+    window.addEventListener("error",function(e){ sendErr(e.message,e.filename,e.lineno,e.colno); });
+    window.addEventListener("unhandledrejection",function(e){ var r=e.reason; sendErr("Unhandled: "+(r&&r.message||r),"",0,0); });
+  }
   if(!scan && window.__QR_LIVE){ document.documentElement.setAttribute("data-rs-gate",""); document.write('<script src="/assets/session.js"><\/script>'); }
 })();
 </script>
@@ -1519,6 +1534,7 @@ function vHealth(){
     ok('Scan Log','Each scan goes to the QR Scan Log flow, which writes qr-data data/scans-YYYY-MM.json. Newest scan: '+(last?esc(fmtDT(last)):'none yet')+'. A Problem shows if live codes get no scans for 30 days.')+
     ok('Page Safety List','This page may load code only from resources.mismo.org and send data only to MISMO’s save relay and the QR Scan Log flow (its Content-Security-Policy).')+
     ok('Storage','Each saved file (codes.json, the monthly scan counts, the scan list) is measured when read or saved; one over 70% of the save relay’s 1 MB limit is a Problem here and fails the daily health check'+(LIVE&&Object.keys(Storage.sizes).length?'. Largest now: '+(f=>esc(f)+', about '+Math.round(Storage.sizes[f]/1024)+' KB')(Object.keys(Storage.sizes).sort((a,b)=>Storage.sizes[b]-Storage.sizes[a])[0]):'')+'.')+
+    ok('Page Errors','An error on someone’s screen is sent to the save relay (no personal data), kept in qr-data health/errors.json, and listed in the daily health report for the Failure Watcher.')+
     ok('Hourly Limit','GitHub’s hourly limit for the save relay'+(Limit.on()?': reads and saves paused until about '+esc(fmtT(Limit.until))+'.':': not reached.'))+
     '</div>'+foot();
 }

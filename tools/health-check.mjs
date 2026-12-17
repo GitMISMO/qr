@@ -6,6 +6,7 @@
 // <QR-data>/data/health-report.json in the README "Failure Watcher" format, listing only what
 // isn't fine. It runs the System Health checks that don't depend on one browser (the scan list
 // phones read, scan counts that can't be read, the scan log going quiet, the scan log address).
+// Page errors the page reported (QR-data health/errors.json, last 24 hours) are an amber 'pageErrors' problem (CN-501).
 // A saved file over 70% of the save relay's 1 MB limit is a 'storage' problem and also fails the run (CN-281).
 // What one open page sees (GitHub's hourly limit, a save relay answer, the old-codes move) stays
 // on the page's System Health only. It never emails anyone or opens an issue.
@@ -19,6 +20,7 @@ const SYSTEM = 'QR Codes';
 export const STORAGE_LIMIT = 716800;
 const kb = n => Math.round(n / 1024).toLocaleString('en-US') + ' KB (' + n.toLocaleString('en-US') + ' bytes)';
 
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
 const readJson = f => JSON.parse(fs.readFileSync(f, 'utf8'));
 const sortKeys = o => (o && typeof o === 'object' && !Array.isArray(o))
   ? Object.keys(o).sort().reduce((r, k) => (r[k] = sortKeys(o[k]), r), {}) : o;
@@ -64,6 +66,18 @@ export function check({ qr, data, now = Date.now() }) {
     add('storage', 'Storage', 'red',
       big.map(b => b.name + ' is ' + kb(b.bytes)).join('; ') + ', over 70% of the save relay’s 1 MB limit. Saving it stops at 1 MB.',
       'Split the file, or move older entries into a file of their own (scan counts are already one file a month), before it reaches 1 MB.');
+
+  // page errors (CN-501): the page reports errors on people's screens to the save relay, which keeps them in
+  // QR-data health/errors.json { updated, errors: [{ sig, page, msg, src, line, col, ver, first, last, count }] }
+  let errs = [];
+  try { const j = readJson(path.join(data, 'health', 'errors.json')); errs = (Array.isArray(j.errors) ? j.errors : []).filter(e => e && Date.parse(e.last) > now - DAY); } catch (e) {}
+  if (errs.length) {
+    errs.sort((a, b) => String(b.last).localeCompare(String(a.last)));
+    add('pageErrors', 'Page Errors', 'amber',
+      plural(errs.length, 'error') + ' shown on people’s screens in the QR Code Manager in the last 24 hours, latest: ' + String(errs[0].msg).slice(0, 120) + '.',
+      errs.slice(0, 10).map(e => (e.page || '?') + ': ' + String(e.msg).slice(0, 120) + ' (' + (e.src || 'no file') + ':' + (e.line || 0) + ', x' + (e.count || 1) + ', last ' + e.last + ')').join('\n') +
+      '\nFull list: GitMISMO/QR-data health/errors.json.');
+  }
 
   // the scan log address (CONFIG.scanLogUrl in index.html)
   const html = fs.readFileSync(path.join(qr, 'index.html'), 'utf8');
