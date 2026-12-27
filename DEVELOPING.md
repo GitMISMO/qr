@@ -1,8 +1,7 @@
 # Developing the QR Code Manager
 
 - The whole tool is `index.html`. It is live at resources.mismo.org/qr/ from `main` (GitHub Pages), so **pushing to
-  main is going live**. Run the checks first. Once Pages' source is switched to GitHub Actions, it goes live only after
-  every check passes (CN-238, below).
+  main is going live**. Run the checks first. It goes live only after every check passes (CN-238, below).
 - Off resources.mismo.org (a local copy, the checks) it opens in **preview mode** with made-up
   codes kept in the browser, and never signs in or saves anything real.
 
@@ -27,14 +26,12 @@ System Health (CN-120, below), the daily health report (CN-180, below) and the s
 
 ## Publish only after the checks pass (CN-238)
 
-- **QR Checks and Publish** (`.github/workflows/checks.yml`) runs `npm test` on every push. With Pages' source set to
-  **GitHub Actions** (Settings → Pages → Source), it is the only way the page goes live: only on `main`, and only if
+- **QR Checks and Publish** (`.github/workflows/checks.yml`) runs `npm test` on every push. Pages' source is
+  **GitHub Actions** (Settings → Pages → Source), so this is the only way the page goes live: only on `main`, and only if
   every check passed, it packages the repository as it is and publishes it to resources.mismo.org/qr/. A failing check
   publishes nothing: the live page stays as it was, and the failed run reaches the Failure Watcher like any other.
-- **Still to switch (Dec 6, 2026):** the source is still "Deploy from a branch" (`main`), and the Change Notices key
-  can't change Pages settings, so GitHub still publishes `main` by itself. The `pages-source` job reads the setting on
-  each run and says so with a warning; `package` and `publish` run by themselves as soon as it is switched, with no
-  change to the workflow. Switching doesn't take the page down: the current copy stays up until the next run publishes.
+- The `pages-source` job reads that setting on each run. If it is ever set back to "Deploy from a branch", `package` and
+  `publish` are skipped, GitHub publishes `main` by itself (checked or not) and the run says so with a warning.
 - That includes the scan list: the save relay's "Update the QR scan list" commits go through the same checks, so phones
   follow a save in **a few minutes** (checks about a minute, then packaging and publishing). The page says "within a
   few minutes", and the routes check gives a fresh save 10 minutes before calling the website's copy behind.
@@ -142,8 +139,9 @@ Every MISMO app shares the save relay's one GitHub account and its 5,000 calls a
 - A `<head>` script in `index.html` (next to `__QR_LIVE`) listens for `error` and `unhandledrejection` on the live page
   only (never in Preview Mode or the checks) and POSTs `{ page, msg, src, line, col, ver }` to the save relay's
   `/qr/errors` (relay request 35, MBA Relay Request 17): no sign-in, no personal data, one per kind per page load, at
-  most 5 a load. The relay keeps them in **GitMISMO/QR-data `health/errors.json`** (14 days) once `"pageErrors": true`
-  is on the `qr` project in the relay's projects.json; until then it answers NOT_FOUND and the page ignores it.
+  most 5 a load. The relay keeps them in **GitMISMO/QR-data `health/errors.json`** (14 days; `"pageErrors": true`
+  on the `qr` project in the relay's projects.json, on since Dec 17, 2026, CN-617; without it the relay answers
+  NOT_FOUND and the page ignores it).
 - The daily QR Codes Health Check lists errors seen in the last 24 hours as an amber `pageErrors` problem in
   `data/health-report.json`, so the Failure Watcher sees them.
 

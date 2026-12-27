@@ -10,6 +10,7 @@ email-only contacts). Nothing was changed or cleared by writing this.
 | Name (`by`, `savedBy`, history `by`) and work email (`byEmail`) of whoever created or changed a code | `data/codes.json` in GitMISMO/QR-data (each code, its history, and the file's `savedBy`) | MISMO staff who use the manager (2 people today) |
 | Scan rows: code, time, device type (e.g. iPhone), region (e.g. US Eastern), outcome | `data/scans-YYYY-MM.json` in GitMISMO/QR-data | Anonymous scanners: no name, email, IP address or other identifier is stored, so these are not personal data under the rule |
 | Daily health report (no personal data) | `data/health-report.json` in GitMISMO/QR-data | None |
+| Page errors from people's screens: page, message, script address, line, column, version (no sign-in or personal details sent; since Dec 17, 2026, CN-501) | `health/errors.json` in GitMISMO/QR-data, kept 14 days by the save relay | None |
 | Scan list (code to destination, no personal data) | `data/routes.json` in GitMISMO/qr | None |
 
 The Code Manager itself (GitMISMO/qr) holds no personal data. Its preview mode keeps made-up codes in the browser only.
